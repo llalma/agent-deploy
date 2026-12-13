@@ -1,0 +1,13 @@
+platform_config: 
+  provider: azure
+  region: swedencentral
+  resource_group_id: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/my-resource-group
+  acr_id: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/my-resource-group/providers/Microsoft.ContainerRegistry/registries/myregistry
+agent_config:
+  name: test-agent-8
+  env_vars:
+    test: test
+tags:
+  tag1: val1
+  tag2: A-000000
+  tag3: r

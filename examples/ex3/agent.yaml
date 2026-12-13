@@ -1,0 +1,11 @@
+platform_config: 
+  provider: local
+agent_config:
+  name: test-agent-9
+  env_vars:
+    test: test
+tags:
+  tag1: val1
+  tag2: A-000000
+  tag3: lego
+

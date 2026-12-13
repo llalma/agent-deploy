@@ -1,0 +1,11 @@
+platform_config: 
+  provider: azure
+  region: ap-southeast-2
+  account_id: account_id
+agent_config:
+  name: test-agent
+  env_vars:
+    test: test
+tags:
+  key1: val1
+  key2: val2

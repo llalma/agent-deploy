@@ -1,0 +1,14 @@
+platform_config: 
+  provider: aws
+  region: ap-southeast-2
+  account_id: account_id
+agent_config:
+  name: test-agent
+  env_vars:
+    test: test
+memory_config:
+  expiry_duration: 15
+  strategy: semantic
+tags:
+  key1: val1
+  key2: val2

@@ -1,0 +1,9 @@
+platform: local 
+agent_config:
+  name: test-agent4
+  env_vars:
+    test1: test2
+    test3: test4
+
+
+

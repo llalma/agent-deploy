@@ -1,0 +1,27 @@
+tags:
+  allow_extra_tags: false
+  required:
+    - name: tag1
+    - name: tag2
+      regex: 'A-\d{6}'
+    - name: tag3
+      options: 
+        - hello
+        - lego
+
+build_config:
+  system: docker
+  image_repository:
+    type: aws
+    account_id: "123456789012"
+
+
+deployment_config:
+  tool: tofu 
+  state_location:
+    type: s3 
+    bucket: test-state-123456789012-ap-southeast-2-an
+    region: ap-southeast-2
+
+logging:
+  level: debug 

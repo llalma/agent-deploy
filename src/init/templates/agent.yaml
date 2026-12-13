@@ -1,0 +1,4 @@
+name: test_agent
+memory:
+  data_retention_days: 14
+  strategy: summarization

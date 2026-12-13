@@ -1,0 +1,5 @@
+  .terraform
+  *.tf
+  *.tfstate*
+  plan.out
+  .git

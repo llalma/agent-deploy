@@ -1,0 +1,6 @@
+langgraph
+boto3
+langchain
+langchain-aws
+fastapi
+uvicorn
