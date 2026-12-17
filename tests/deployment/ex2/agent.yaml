@@ -4,6 +4,7 @@ platform_config:
   account_id: account_id
 agent_config:
   name: test-agent
+  runtime_type: Agent
   env_vars:
     test: test
 tags:

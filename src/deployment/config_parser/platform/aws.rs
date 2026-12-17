@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
 use crate::deployment::{
-    config_parser::{agent::AgentConfig, llm::LLMConfig, memory::MemoryConfig},
+    config_parser::{
+        agent::{AgentConfig, RuntimeType},
+        llm::LLMConfig,
+        memory::MemoryConfig,
+    },
     helper_functions::reference,
 };
 
@@ -217,9 +221,17 @@ impl Platform for AwsPlatform {
               environment_variables = (Expression::from_iter(agent_config.env_vars.clone()))
 
               network_configuration {
-                network_mode = "PUBLIC"
+                network_mode = "VPC"
               }
 
+              protocol_configuration {
+                server_protocol = (
+                    match &agent_config.runtime_type {
+                        RuntimeType::Agent => "HTTP",
+                        RuntimeType::McpServer => "MCP"
+                    }
+                )
+              }
             }
         });
         Body::builder()
@@ -374,11 +386,14 @@ mod tests {
     // use std::collections::HashMap;
 
     use hcl::{Variable, expr::Traversal};
+    use rstest::rstest;
 
     // use crate::deployment::providers::aws::MemoryStrategy::Semantic;
     use pretty_assertions::assert_eq;
 
-    use crate::deployment::config_parser::{llm::LLMConfig, memory::MemoryStrategy::Semantic};
+    use crate::deployment::config_parser::{
+        agent::RuntimeType, llm::LLMConfig, memory::MemoryStrategy::Semantic,
+    };
 
     use super::*;
 
@@ -646,8 +661,10 @@ mod tests {
         )
     }
 
-    #[test]
-    fn test_agent_output() {
+    #[rstest]
+    #[case::agent(RuntimeType::Agent)]
+    #[case::mcp_server(RuntimeType::McpServer)]
+    fn test_agent_output(#[case] runtime_type: RuntimeType) {
         let agent_name = "test_name".to_string();
         let account_id = "123456789012";
         let region = "us-west-1";
@@ -655,6 +672,10 @@ mod tests {
             "{}.dkr.ecr.{}.amazonaws.com/{}:latest",
             account_id, region, agent_name
         );
+        let server_protocol = match runtime_type {
+            RuntimeType::Agent => "HTTP",
+            RuntimeType::McpServer => "MCP",
+        };
 
         let policy_reference_1 = Traversal::builder(Variable::new("resource").ok().unwrap())
             .attr("aws_iam_policy")
@@ -678,6 +699,7 @@ mod tests {
 
         let agent_config = AgentConfig {
             name: agent_name.clone(),
+            runtime_type: runtime_type,
             env_vars,
         };
 
@@ -687,7 +709,6 @@ mod tests {
             iam_policy_attachments: vec![policy_reference_1, policy_reference_2],
             ..Default::default()
         };
-        println!("{:?}", platform);
 
         let actual = platform.create_agent_hcl(&agent_config, "latest");
 
@@ -766,12 +787,16 @@ mod tests {
                 }}
               }}
 
-            environment_variables = {{
+              environment_variables = {{
                 "key" = aws_instance.id
-            }}
+              }}
 
               network_configuration {{
-                network_mode = "PUBLIC"
+                network_mode = "VPC"
+              }}
+
+              protocol_configuration {{
+                server_protocol = "{server_protocol}"
               }}
             }}
             "#,

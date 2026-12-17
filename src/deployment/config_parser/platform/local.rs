@@ -97,6 +97,8 @@ impl Platform for LocalPlatform {
 #[cfg(test)]
 mod tests {
 
+    use crate::deployment::config_parser::agent::RuntimeType;
+
     use super::*;
 
     use pretty_assertions::assert_eq;
@@ -136,6 +138,7 @@ mod tests {
 
         let agent_config = AgentConfig {
             name: agent_name.to_string(),
+            runtime_type: RuntimeType::Agent,
             env_vars,
         };
         let mut platform = LocalPlatform::default();

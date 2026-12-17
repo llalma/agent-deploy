@@ -124,6 +124,7 @@ mod tests {
               acr_id: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/my-resource-group/providers/Microsoft.ContainerRegistry/registries/myregistry
             agent_config:
               name: test-agent-8
+              runtime_type: Agent
               env_vars:
                 test: test
             tags:
