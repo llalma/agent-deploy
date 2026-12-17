@@ -97,13 +97,13 @@ impl AgentProjectConfig {
 
             // Validate if its an options match rule
             if let Some(options) = rule.options.as_ref() {
-                options
-                    .contains(value)
-                    .ok_or_else(|| TagValidationError::TagValueMismatch {
+                if !options.contains(value) {
+                    return Err(TagValidationError::TagValueMismatch {
                         name: rule.name.clone(),
                         options: options.clone(),
                         found: value.clone(),
-                    })?
+                    });
+                }
             }
 
             // Validate if its a regex rule
@@ -113,12 +113,13 @@ impl AgentProjectConfig {
                     err: e.to_string(),
                 })?;
 
-                re.is_match(value)
-                    .ok_or_else(|| TagValidationError::RegexMatchFailed {
+                if !re.is_match(value) {
+                    return Err(TagValidationError::RegexMatchFailed {
                         name: rule.name.clone(),
                         pattern: pattern.clone(),
                         found: value.clone(),
-                    })?;
+                    });
+                }
             }
         }
 
