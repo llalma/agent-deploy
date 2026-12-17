@@ -97,7 +97,7 @@ impl Platform for LocalPlatform {
 #[cfg(test)]
 mod tests {
 
-    use crate::deployment::config_parser::agent::RuntimeType;
+    use crate::deployment::config_parser::agent::{NetworkMode, RuntimeType};
 
     use super::*;
 
@@ -139,6 +139,7 @@ mod tests {
         let agent_config = AgentConfig {
             name: agent_name.to_string(),
             runtime_type: RuntimeType::Agent,
+            network_mode: NetworkMode::Public,
             env_vars,
         };
         let mut platform = LocalPlatform::default();

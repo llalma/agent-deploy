@@ -5,6 +5,7 @@ platform_config:
 agent_config:
   name: test-agent
   runtime_type: Agent
+  network_mode: Public
   env_vars:
     test: test
 tags:

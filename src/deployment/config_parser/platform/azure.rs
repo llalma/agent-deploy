@@ -190,7 +190,7 @@ impl Platform for AzurePlatform {
 #[cfg(test)]
 mod tests {
 
-    use crate::deployment::config_parser::agent::RuntimeType;
+    use crate::deployment::config_parser::agent::{NetworkMode, RuntimeType};
 
     use super::*;
     use pretty_assertions::assert_eq;
@@ -303,6 +303,7 @@ mod tests {
         let agent_config = AgentConfig {
             name: agent_name.to_string(),
             runtime_type: RuntimeType::Agent,
+            network_mode: NetworkMode::Public,
             env_vars,
         };
         let mut platform = AzurePlatform {

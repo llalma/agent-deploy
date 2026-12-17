@@ -125,6 +125,7 @@ mod tests {
             agent_config:
               name: test-agent-8
               runtime_type: Agent
+              network_mode: Public
               env_vars:
                 test: test
             tags:

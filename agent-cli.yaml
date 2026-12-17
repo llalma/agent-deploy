@@ -1,0 +1,17 @@
+tags:
+  allow_extra_tags: true
+  required: 
+
+build_config:
+  system: docker
+  image_repository:
+    type: aws
+    account_id: "12345"
+
+deployment_config:
+  tool: tofu 
+  state_location:
+    type: local
+
+logging:
+  level: debug 

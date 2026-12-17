@@ -6,6 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Deserializer};
 
 pub mod platform;
+use crate::deployment::config_parser::agent::NetworkMode;
 pub use crate::deployment::config_parser::platform::Platform;
 use crate::deployment::config_parser::platform::PlatformConfig;
 
@@ -65,6 +66,12 @@ pub enum AgentConfigError {
 
     #[error(transparent)]
     Tags(#[from] TagValidationError),
+
+    #[error("VPC Config missing when in private network mode")]
+    MissingVpcConfig,
+
+    #[error("VPC Config given when in public network mode")]
+    UnexpectedVpcConfig,
 }
 
 impl AgentProjectConfig {
@@ -80,7 +87,34 @@ impl AgentProjectConfig {
             })?;
 
         config.validate_tags(tags_config)?;
+        config.validate_network()?;
+
         Ok(config)
+    }
+
+    fn validate_network(&self) -> Result<(), AgentConfigError> {
+        match &self.platform_config {
+            PlatformConfig::Aws(aws) => match self.agent_config.network_mode {
+                NetworkMode::Private => {
+                    let n = aws
+                        .network
+                        .as_ref()
+                        .ok_or(AgentConfigError::MissingVpcConfig)?;
+                    if n.subnet_ids.is_empty() || n.security_group_ids.is_empty() {
+                        return Err(AgentConfigError::MissingVpcConfig);
+                    }
+                }
+                NetworkMode::Public => {
+                    if aws.network.is_some() {
+                        return Err(AgentConfigError::UnexpectedVpcConfig);
+                    }
+                }
+            },
+
+            // Azure/Local don't support VPC yet: ignore
+            _ => {}
+        }
+        Ok(())
     }
 
     fn validate_tags(&self, tag_config: &TagsConfig) -> Result<(), TagValidationError> {

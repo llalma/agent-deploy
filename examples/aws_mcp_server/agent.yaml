@@ -1,0 +1,14 @@
+platform_config: 
+  provider: aws
+  region: ap-southeast-2
+  account_id: "12345"
+  network:
+    security_group_ids: 
+      - sg-04696e41852dfa75d
+    subnet_ids: 
+      - subnet-0def1471fd147f2e2
+agent_config:
+  name: mcp_server
+  runtime_type: McpServer
+  network_mode: Private
+

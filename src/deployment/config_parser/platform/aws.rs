@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::deployment::{
     config_parser::{
-        agent::{AgentConfig, RuntimeType},
+        agent::{AgentConfig, NetworkMode, RuntimeType},
         llm::LLMConfig,
         memory::MemoryConfig,
     },
@@ -13,10 +13,19 @@ use super::Platform;
 use hcl::{Block, Body, Expression, expr::Traversal};
 use serde::Deserialize;
 
+#[derive(Debug, Deserialize, Clone)]
+pub struct AwsNetworkConfig {
+    pub subnet_ids: Vec<String>,
+    pub security_group_ids: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AwsPlatform {
     pub region: String,
     pub account_id: String,
+
+    #[serde(default)]
+    pub network: Option<AwsNetworkConfig>,
 
     #[serde(skip)]
     pub iam_policy_attachments: Vec<Traversal>,
@@ -32,6 +41,7 @@ impl Default for AwsPlatform {
         Self {
             region: "ap-southeast-2".to_string(),
             account_id: "1111".to_string(),
+            network: None,
             iam_policy_attachments: Vec::new(),
             repository_prefix: crate::config_parser::default_creation_template(),
         }
@@ -207,7 +217,7 @@ impl Platform for AwsPlatform {
             .collect();
 
         // Create the agent hcl
-        let agent_hcl = hcl::block!({
+        let mut agent_hcl = hcl::block!({
             resource "aws_bedrockagentcore_agent_runtime" "runtime" {
               agent_runtime_name = (agent_config.name)
               role_arn           = (reference(&iam_role_hcl, Some("arn")))
@@ -220,10 +230,6 @@ impl Platform for AwsPlatform {
 
               environment_variables = (Expression::from_iter(agent_config.env_vars.clone()))
 
-              network_configuration {
-                network_mode = "VPC"
-              }
-
               protocol_configuration {
                 server_protocol = (
                     match &agent_config.runtime_type {
@@ -234,6 +240,33 @@ impl Platform for AwsPlatform {
               }
             }
         });
+
+        // insert the network block in agent hcl
+        // Construct the network config based on private vs public networking
+        let network_config = match agent_config.network_mode {
+            NetworkMode::Public => {
+                hcl::block!({
+                 network_configuration {
+                     network_mode = "PUBLIC"
+                 }
+                })
+            }
+            NetworkMode::Private => {
+                let network = self.network.as_ref().unwrap();
+                hcl::block!({
+                 network_configuration {
+                     network_mode = "VPC"
+                     network_mode_config {
+                         security_groups = (network.security_group_ids)
+                         subnets =  (network.subnet_ids)
+                     }
+                 }
+                })
+            }
+        };
+
+        agent_hcl.body.0.insert(4, network_config.into());
+
         Body::builder()
             .add_block(assume_policy_hcl)
             .add_block(iam_role_hcl)
@@ -392,7 +425,9 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use crate::deployment::config_parser::{
-        agent::RuntimeType, llm::LLMConfig, memory::MemoryStrategy::Semantic,
+        agent::{NetworkMode, RuntimeType},
+        llm::LLMConfig,
+        memory::MemoryStrategy::Semantic,
     };
 
     use super::*;
@@ -662,9 +697,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::agent(RuntimeType::Agent)]
-    #[case::mcp_server(RuntimeType::McpServer)]
-    fn test_agent_output(#[case] runtime_type: RuntimeType) {
+    #[case::agent_public(RuntimeType::Agent, NetworkMode::Public)]
+    #[case::agent_private(RuntimeType::Agent, NetworkMode::Private)]
+    #[case::mcp_public(RuntimeType::McpServer, NetworkMode::Public)]
+    #[case::mcp_private(RuntimeType::McpServer, NetworkMode::Private)]
+    fn test_agent_output(#[case] runtime_type: RuntimeType, #[case] network_mode: NetworkMode) {
         let agent_name = "test_name".to_string();
         let account_id = "123456789012";
         let region = "us-west-1";
@@ -697,15 +734,41 @@ mod tests {
             ),
         )]);
 
+        let (network_block, network) = match &network_mode {
+            NetworkMode::Public => (
+                r#"network_configuration {
+                network_mode = "PUBLIC"
+              }"#
+                .to_string(),
+                None,
+            ),
+            NetworkMode::Private => (
+                r#"network_configuration {
+                network_mode = "VPC"
+                network_mode_config {
+                  security_groups = ["sg-1"]
+                  subnets = ["subnet-1", "subnet-2"]
+                }
+              }"#
+                .to_string(),
+                Some(AwsNetworkConfig {
+                    subnet_ids: vec!["subnet-1".to_string(), "subnet-2".to_string()],
+                    security_group_ids: vec!["sg-1".to_string()],
+                }),
+            ),
+        };
+
         let agent_config = AgentConfig {
             name: agent_name.clone(),
             runtime_type: runtime_type,
+            network_mode,
             env_vars,
         };
 
         let mut platform = AwsPlatform {
             account_id: account_id.to_string(),
             region: region.to_string(),
+            network,
             iam_policy_attachments: vec![policy_reference_1, policy_reference_2],
             ..Default::default()
         };
@@ -791,9 +854,7 @@ mod tests {
                 "key" = aws_instance.id
               }}
 
-              network_configuration {{
-                network_mode = "VPC"
-              }}
+              {network_block}
 
               protocol_configuration {{
                 server_protocol = "{server_protocol}"
