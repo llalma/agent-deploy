@@ -111,8 +111,8 @@ impl AgentProjectConfig {
                 }
             },
 
-            // Azure/Local don't support VPC yet: ignore
-            _ => {}
+            PlatformConfig::Azure(_azure) => todo!("Azure not implmented"),
+            PlatformConfig::Local(_local) => todo!("Azure not implmented"),
         }
         Ok(())
     }
@@ -130,14 +130,14 @@ impl AgentProjectConfig {
                 .ok_or_else(|| TagValidationError::MissingRequiredTag(rule.name.clone()))?;
 
             // Validate if its an options match rule
-            if let Some(options) = rule.options.as_ref() {
-                if !options.contains(value) {
-                    return Err(TagValidationError::TagValueMismatch {
-                        name: rule.name.clone(),
-                        options: options.clone(),
-                        found: value.clone(),
-                    });
-                }
+            if let Some(options) = rule.options.as_ref()
+                && !options.contains(value)
+            {
+                return Err(TagValidationError::TagValueMismatch {
+                    name: rule.name.clone(),
+                    options: options.clone(),
+                    found: value.clone(),
+                });
             }
 
             // Validate if its a regex rule
