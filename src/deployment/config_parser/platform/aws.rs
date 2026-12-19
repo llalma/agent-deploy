@@ -760,7 +760,7 @@ mod tests {
 
         let agent_config = AgentConfig {
             name: agent_name.clone(),
-            runtime_type: runtime_type,
+            runtime_type,
             network_mode,
             env_vars,
         };
