@@ -15,7 +15,7 @@ use crate::deployment::{
 use super::Platform;
 use hcl::{
     Block, Body, Expression,
-    expr::{FuncCall, Traversal, TraversalOperator},
+    expr::{FuncCall, TemplateExpr, Traversal, TraversalOperator},
 };
 use serde::Deserialize;
 
