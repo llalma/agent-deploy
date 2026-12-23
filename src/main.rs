@@ -236,7 +236,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tag,
             )?;
 
-            build_system.push(&agent_config.platform_config)?;
+            build_system.push(
+                &agent_config.platform_config,
+                &agent_config.agent_config,
+                &agent_config.tags.clone().unwrap_or_default(),
+            )?;
         }
         Commands::Plan { tag } => {
             let changes_required = prepare_terraform_plan(
@@ -283,7 +287,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?;
 
             build_system.build()?;
-            build_system.push(&agent_config.platform_config)?;
+            build_system.push(
+                &agent_config.platform_config,
+                &agent_config.agent_config,
+                &agent_config.tags.clone().unwrap_or_default(),
+            )?;
             run_apply(
                 Action::Deploy,
                 &cli.working_dir,

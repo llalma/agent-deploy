@@ -209,12 +209,10 @@ impl AgentProjectConfig {
     }
 
     pub fn generate_hcl(&mut self, tag: &str) -> GenerateHclReturn {
-        let terraform_hcl = self.platform_config.create_provider();
+        let tags = self.tags.clone().unwrap_or_default();
+        let terraform_hcl = self.platform_config.create_provider(&tags);
 
         let mut return_body = Body::builder().build();
-
-        // TODO surely I can removw clone somehow?
-        let tags = self.tags.clone().unwrap_or_default();
 
         // Configure memory
         if let Some(memory_config) = &self.memory_config {
@@ -225,9 +223,9 @@ impl AgentProjectConfig {
         }
         // Configure LLMs
         if let Some(llm_config) = &self.llm_config {
-            let llm_hcl =
-                self.platform_config
-                    .create_llm_hcl(&mut self.agent_config, llm_config, &tags);
+            let llm_hcl = self
+                .platform_config
+                .create_llm_hcl(&mut self.agent_config, llm_config);
             return_body.extend(llm_hcl);
         }
         // Configure Agent

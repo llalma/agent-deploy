@@ -206,6 +206,8 @@ tags:
     - name: team  # No validation, any value works
 ```
 
+On AWS, the agent's `tags` are set as the provider's `default_tags`, so every taggable resource Terraform creates gets them. The ECR repository is created by the push instead, so `push` and `deploy` tag it afterwards (needs `ecr:TagResource`). Tags on the repository overwrite creation template tags with the same key. Deploying also needs permission to tag the resources, such as `iam:TagRole` and `iam:TagPolicy`.
+
 #### Build Configuration
 
 ```yaml
@@ -231,6 +233,8 @@ deployment_config:
     bucket: "my-state-bucket"
     region: "us-east-1"
 ```
+
+S3 state is locked with a lock file (`<key>.tflock`) next to the state, which needs OpenTofu or Terraform 1.10 or later. The deploying identity needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the lock file.
 
 **Azure (experimental, not fully implemented yet):**
 

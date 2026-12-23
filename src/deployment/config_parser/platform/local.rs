@@ -29,7 +29,7 @@ impl Platform for LocalPlatform {
     fn get_image_uri(&self, agent_config: &AgentConfig, tag: String) -> String {
         format!("{}:{}", agent_config.name, tag)
     }
-    fn create_provider(&self) -> Body {
+    fn create_provider(&self, _tags: &HashMap<String, String>) -> Body {
         hcl::body!({
             terraform {
                 required_providers {
@@ -88,7 +88,6 @@ impl Platform for LocalPlatform {
         &mut self,
         _agent_config: &mut AgentConfig,
         _llm_config: &[LLMConfig],
-        _tags: &HashMap<String, String>,
     ) -> Body {
         todo!("llm not implemented")
     }
@@ -124,7 +123,7 @@ mod tests {
             provider "docker" {}
         });
 
-        assert_eq!(expected, platform.create_provider())
+        assert_eq!(expected, platform.create_provider(&HashMap::new()))
     }
 
     #[test]

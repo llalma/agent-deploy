@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::deployment::{
     config_parser::{
@@ -125,8 +125,54 @@ impl Platform for AwsPlatform {
             tag
         )
     }
-    fn create_provider(&self) -> Body {
-        hcl::body!({
+    fn repository_tag_command(
+        &self,
+        agent_config: &AgentConfig,
+        tags: &HashMap<String, String>,
+    ) -> Option<std::process::Command> {
+        if tags.is_empty() {
+            return None;
+        }
+        let tag_list: Vec<_> = BTreeMap::from_iter(tags)
+            .into_iter()
+            .map(|(key, value)| serde_json::json!({ "Key": key, "Value": value }))
+            .collect();
+
+        let mut cmd = std::process::Command::new("aws");
+        cmd.args([
+            "ecr",
+            "tag-resource",
+            "--region",
+            &self.region,
+            "--resource-arn",
+            &format!(
+                "arn:aws:ecr:{}:{}:repository/{}",
+                self.region,
+                self.account_id,
+                self.repository_name(agent_config)
+            ),
+            "--tags",
+            &serde_json::Value::from(tag_list).to_string(),
+        ]);
+        Some(cmd)
+    }
+
+    fn create_provider(&self, tags: &HashMap<String, String>) -> Body {
+        let mut provider = Block::builder("provider")
+            .add_label("aws")
+            .add_attribute(("region", self.region.as_str()));
+
+        if !tags.is_empty() {
+            // Sorted so the generated file is stable between runs
+            let tags = Expression::from_iter(BTreeMap::from_iter(tags.clone()));
+            provider = provider.add_block(
+                Block::builder("default_tags")
+                    .add_attribute(("tags", tags))
+                    .build(),
+            );
+        }
+
+        let terraform = hcl::block!({
             terraform {
                 required_version = ">= 1.0"
                 required_providers {
@@ -136,11 +182,12 @@ impl Platform for AwsPlatform {
                     }
                 }
             }
+        });
 
-            provider "aws" {{
-                region = (&self.region)
-            }}
-        })
+        Body::builder()
+            .add_block(terraform)
+            .add_block(provider.build())
+            .build()
     }
     fn create_agent_hcl(&mut self, agent_config: &AgentConfig, tag: &str) -> Body {
         // Assume policy
@@ -349,12 +396,7 @@ impl Platform for AwsPlatform {
             .build()
     }
 
-    fn create_llm_hcl(
-        &mut self,
-        agent_config: &mut AgentConfig,
-        llm_config: &[LLMConfig],
-        tags: &HashMap<String, String>,
-    ) -> Body {
+    fn create_llm_hcl(&mut self, agent_config: &mut AgentConfig, llm_config: &[LLMConfig]) -> Body {
         let mut source_blocks = Vec::new();
         let mut llm_blocks = Vec::new();
         let mut profile_arns: Vec<Expression> = Vec::new();
@@ -377,8 +419,6 @@ impl Platform for AwsPlatform {
                   model_source {{
                     copy_from = (source_arn.clone())
                   }}
-
-                  tags = (&tags)
                 }}
             });
             let llm_arn = reference(&llm_hcl, Some("arn"));
@@ -488,7 +528,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(platform.create_provider(), expected);
+        assert_eq!(platform.create_provider(&HashMap::new()), expected);
     }
 
     #[test]
@@ -902,10 +942,6 @@ mod tests {
         let agent_name = "agent_name".to_string();
         let account_id = "123456789012";
         let region = "ap-southeast-2";
-        let tags = HashMap::from_iter(vec![
-            ("tag1".to_string(), "val1".to_string()),
-            ("tag2".to_string(), "val2".to_string()),
-        ]);
 
         let model_1 = "apac.amazon.nova-micro-v1:0".to_string();
         let model_2 = "apac.amazon.nova-lite-v1:0".to_string();
@@ -932,10 +968,8 @@ mod tests {
                     name: "fallback".to_string(),
                 },
             ],
-            &tags,
         );
 
-        let tags_str = serde_json::to_string(&tags).unwrap();
         let expected: hcl::Body = hcl::from_str(&format!(
             r#"
             data "aws_bedrock_inference_profile" "source_primary" {{
@@ -952,8 +986,6 @@ mod tests {
               model_source {{
                 copy_from = data.aws_bedrock_inference_profile.source_primary.inference_profile_arn
               }}
-
-              tags = {tags_str}
             }}
 
             resource "aws_bedrock_inference_profile" "llm_fallback" {{
@@ -962,8 +994,6 @@ mod tests {
               model_source {{
                 copy_from = data.aws_bedrock_inference_profile.source_fallback.inference_profile_arn
               }}
-
-              tags = {tags_str}
             }}
 
             data "aws_iam_policy_document" "llm_invoke" {{
@@ -1007,5 +1037,74 @@ mod tests {
                     .build()
             ]
         )
+    }
+
+    #[test]
+    fn test_provider_default_tags() {
+        let platform = AwsPlatform {
+            region: "us-west-1".to_string(),
+            ..Default::default()
+        };
+        let tags = HashMap::from([
+            ("team".to_string(), "agents".to_string()),
+            ("cost:center".to_string(), "CC 1".to_string()),
+        ]);
+
+        let body = platform.create_provider(&tags);
+        let expected: hcl::Body = hcl::from_str(
+            r#"
+            provider "aws" {
+              region = "us-west-1"
+              default_tags {
+                tags = {
+                  "cost:center" = "CC 1"
+                  "team" = "agents"
+                }
+              }
+            }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(body.blocks().nth(1), expected.blocks().next());
+    }
+
+    #[test]
+    fn test_repository_tag_command() {
+        let mut platform = AwsPlatform {
+            region: "us-west-1".to_string(),
+            account_id: "123".to_string(),
+            ..Default::default()
+        };
+        platform.set_repository_prefix("agents".to_string());
+        let agent_config = AgentConfig {
+            name: "a".to_string(),
+            ..Default::default()
+        };
+
+        assert!(
+            platform
+                .repository_tag_command(&agent_config, &HashMap::new())
+                .is_none()
+        );
+
+        let tags = HashMap::from([("team".to_string(), "x,y".to_string())]);
+        let cmd = platform
+            .repository_tag_command(&agent_config, &tags)
+            .unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            vec![
+                "ecr",
+                "tag-resource",
+                "--region",
+                "us-west-1",
+                "--resource-arn",
+                "arn:aws:ecr:us-west-1:123:repository/agents/a",
+                "--tags",
+                r#"[{"Key":"team","Value":"x,y"}]"#,
+            ]
+        );
     }
 }

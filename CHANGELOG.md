@@ -11,6 +11,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - **Breaking:** inference profiles are named `<agent>-<name>`, so existing profiles are replaced on the next apply.
 
 ### Added
+- AWS tags are applied through the provider's `default_tags`, and to the ECR repository after a push.
+- S3 state locking. Requires OpenTofu or Terraform 1.10 or later.
 - Each model's inference profile ARN is passed to the agent as `MODEL_<NAME>`.
 
 ### Fixed

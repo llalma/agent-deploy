@@ -80,19 +80,25 @@ pub trait Platform {
     fn repository_permission_check(&self) -> Option<PermissionCheck> {
         None
     }
-    fn create_provider(&self) -> Body;
+    /// Command that tags the image repository. It is created by the push rather than
+    /// Terraform, so the provider's default tags never reach it.
+    fn repository_tag_command(
+        &self,
+        _agent_config: &AgentConfig,
+        _tags: &HashMap<String, String>,
+    ) -> Option<Command> {
+        None
+    }
+
+    /// `tags` are applied to every resource the provider creates, where supported.
+    fn create_provider(&self, tags: &HashMap<String, String>) -> Body;
     fn create_agent_hcl(&mut self, agent_config: &AgentConfig, tag: &str) -> Body;
     fn create_memory_hcl(
         &mut self,
         agent_config: &mut AgentConfig,
         memory_config: &MemoryConfig,
     ) -> Body;
-    fn create_llm_hcl(
-        &mut self,
-        agent_config: &mut AgentConfig,
-        llm_config: &[LLMConfig],
-        tags: &HashMap<String, String>,
-    ) -> Body;
+    fn create_llm_hcl(&mut self, agent_config: &mut AgentConfig, llm_config: &[LLMConfig]) -> Body;
     fn get_os_arch(&self) -> String;
     fn get_image_uri(&self, agent_config: &AgentConfig, tag: String) -> String;
 }

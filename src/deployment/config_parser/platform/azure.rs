@@ -58,7 +58,7 @@ impl Platform for AzurePlatform {
         let acr_name = self.acr_name();
         format!("{}.azurecr.io/{}:{}", acr_name, agent_config.name, tag)
     }
-    fn create_provider(&self) -> Body {
+    fn create_provider(&self, _tags: &HashMap<String, String>) -> Body {
         hcl::body!({
             terraform {
                 required_version = ">= 1.0"
@@ -181,7 +181,6 @@ impl Platform for AzurePlatform {
         &mut self,
         _agent_config: &mut AgentConfig,
         _llm_config: &[LLMConfig],
-        _tags: &HashMap<String, String>,
     ) -> Body {
         todo!();
     }
