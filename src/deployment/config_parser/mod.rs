@@ -19,6 +19,9 @@ use crate::deployment::config_parser::memory::MemoryConfig;
 mod llm;
 use crate::deployment::config_parser::llm::LLMConfig;
 
+mod gateway;
+use crate::deployment::config_parser::gateway::GatewayConfig;
+
 mod tags;
 use crate::config_parser::TagsConfig;
 use crate::deployment::config_parser::tags::TagValidationError;
@@ -38,6 +41,7 @@ where
 pub struct AgentProjectConfig {
     pub platform_config: PlatformConfig,
     pub agent_config: AgentConfig,
+    pub gateway_config: Option<GatewayConfig>,
     pub memory_config: Option<MemoryConfig>,
     pub llm_config: Option<Vec<LLMConfig>>,
     pub tags: Option<HashMap<String, String>>,
@@ -203,6 +207,14 @@ impl AgentProjectConfig {
             self.platform_config
                 .create_agent_hcl(&self.agent_config, tag),
         );
+
+        // Configure gateway register
+        if let Some(gateway_config) = &self.gateway_config {
+            let gateway_hcl = self
+                .platform_config
+                .create_gateway_hcl(&self.agent_config, gateway_config);
+            return_body.extend(gateway_hcl);
+        }
 
         GenerateHclReturn {
             terraform: terraform_hcl,

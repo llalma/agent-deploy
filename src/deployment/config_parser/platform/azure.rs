@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use crate::deployment::{
-    config_parser::{agent::AgentConfig, llm::LLMConfig, memory::MemoryConfig},
+    config_parser::{
+        agent::AgentConfig, gateway::GatewayConfig, llm::LLMConfig, memory::MemoryConfig,
+    },
     helper_functions::reference,
 };
 
@@ -184,6 +186,13 @@ impl Platform for AzurePlatform {
         _tags: &HashMap<String, String>,
     ) -> Body {
         todo!();
+    }
+    fn create_gateway_hcl(
+        &self,
+        _agent_config: &AgentConfig,
+        _gateway_config: &GatewayConfig,
+    ) -> Body {
+        Body::builder().build()
     }
 }
 

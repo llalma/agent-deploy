@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::deployment::config_parser::gateway::GatewayConfig;
 use crate::deployment::config_parser::{agent::AgentConfig, llm::LLMConfig, memory::MemoryConfig};
 
 use super::Platform;
@@ -91,6 +92,13 @@ impl Platform for LocalPlatform {
         _tags: &HashMap<String, String>,
     ) -> Body {
         todo!("llm not implemented")
+    }
+    fn create_gateway_hcl(
+        &self,
+        _agent_config: &AgentConfig,
+        _gateway_config: &GatewayConfig,
+    ) -> Body {
+        Body::builder().build()
     }
 }
 
