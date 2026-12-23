@@ -1,6 +1,6 @@
 [package]
 name = "agent-deployment-cli"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A unified CLI for building and deploying AI agents to AWS, Azure, and local platforms"
 repository = "https://github.com/llalma/agent-deployment-cli"

@@ -9,6 +9,8 @@ pub mod aws;
 use crate::deployment::config_parser::agent::AgentConfig;
 use crate::deployment::config_parser::llm::LLMConfig;
 use crate::deployment::config_parser::memory::MemoryConfig;
+use crate::deployment::config_parser::observability::ObservabilityConfig;
+use crate::deployment::config_parser::permissions::PermissionConfig;
 
 pub use crate::deployment::config_parser::platform::aws::AwsPlatform;
 mod azure;
@@ -93,6 +95,19 @@ pub trait Platform {
     /// `tags` are applied to every resource the provider creates, where supported.
     fn create_provider(&self, tags: &HashMap<String, String>) -> Body;
     fn create_agent_hcl(&mut self, agent_config: &AgentConfig, tag: &str) -> Body;
+    /// What the agent wants its runtime to be able to send to AWS.
+    fn set_observability(&mut self, _observability: ObservabilityConfig) {}
+
+    /// Policy for the permissions the agent declares. Non-AWS platforms reject
+    /// `permissions` during validation.
+    fn create_permissions_hcl(
+        &mut self,
+        _agent_config: &AgentConfig,
+        _permissions: &[PermissionConfig],
+    ) -> Body {
+        Body::builder().build()
+    }
+
     fn create_memory_hcl(
         &mut self,
         agent_config: &mut AgentConfig,

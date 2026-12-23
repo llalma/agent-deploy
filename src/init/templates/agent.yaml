@@ -20,6 +20,18 @@ models:
   - name: primary
     model: apac.amazon.nova-lite-v1:0 # Must be available in the region above
 
+# What the runtime may send to AWS. These are the defaults
+observability:
+  logs: true # CloudWatch Logs
+  tracing: false # X-Ray
+  metrics: false # CloudWatch metrics
+
+# Extra IAM permissions for your agent's own code. The runtime already gets image pull,
+# the observability above, and access to its memory and models.
+# permissions:
+#   - actions: [s3:GetObject]
+#     resources: ["arn:aws:s3:::my-bucket/*"]
+
 # Must satisfy the tag rules in agent-cli.yaml
 tags:
   environment: dev
