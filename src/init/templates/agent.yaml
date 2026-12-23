@@ -1,4 +1,26 @@
-name: test_agent
-memory:
-  data_retention_days: 14
-  strategy: summarization
+platform_config:
+  provider: aws
+  region: ap-southeast-2
+  account_id: "123456789012" # Replace with your AWS account ID
+
+agent_config:
+  name: my_agent # Letters, numbers and underscores
+  runtime_type: Agent # or McpServer
+  network_mode: Public # or Private, which needs platform_config.network
+  env_vars:
+    LOG_LEVEL: info # Never put secrets here, they end up in the Terraform state
+
+# Short and long term memory. Delete this block if the agent doesn't need it
+memory_config:
+  expiry_duration: 30 # Days
+  strategy: semantic
+
+# Each entry is passed to the agent as MODEL_<NAME>
+models:
+  - name: primary
+    model: apac.amazon.nova-lite-v1:0 # Must be available in the region above
+
+# Must satisfy the tag rules in agent-cli.yaml
+tags:
+  environment: dev
+  team: agents

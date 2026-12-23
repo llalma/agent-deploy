@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **Breaking:** `llm_config` is now `models` (the old key still works), and every entry requires a unique `name`.
+- **Breaking:** inference profiles are named `<agent>-<name>`, so existing profiles are replaced on the next apply.
+
+### Added
+- Each model's inference profile ARN is passed to the agent as `MODEL_<NAME>`.
+
+### Fixed
+- The runtime role can invoke the system inference profiles and foundation models behind each application profile.
+- `init` now generates an `agent.yaml` in the current format, and an agent that calls `MODEL_PRIMARY`.
+
 ## [0.2.0]
 - Added mcp server support
 

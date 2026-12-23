@@ -1,4 +1,6 @@
 import os
+
+import boto3
 from fastapi import FastAPI, Request
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict
@@ -12,19 +14,28 @@ app = FastAPI()
 class State(TypedDict):
     message: str
 
+# AWS_REGION should match platform_config.region in agent.yaml
+region = os.environ.get("AWS_REGION", "ap-southeast-2")
+bedrock = boto3.client("bedrock-runtime", region_name=region)
+
 def agent(state: State):
-    return {"message": f"Agent received: {state.get('message', '')}"}
+    # Set from the `primary` entry under `models` in agent.yaml
+    response = bedrock.converse(
+        modelId=os.environ["MODEL_PRIMARY"],
+        messages=[{"role": "user", "content": [{"text": state["message"]}]}],
+    )
+    return {"message": response["output"]["message"]["content"][0]["text"]}
 
 graph = StateGraph(State)
 graph.add_node("agent", agent)
 graph.add_edge(START, "agent")
 graph.add_edge("agent", END)
 
-print("starting memory")
-# 1. Initialize AgentCore checkpointer from environment variable
+# 1. Initialize AgentCore checkpointer, if memory_config is set in agent.yaml
 memory_id = os.environ.get("BEDROCK_AGENTCORE_MEMORY_ID")
-checkpointer = AgentCoreMemorySaver(memory_id=memory_id, region_name="ap-southeast-2")
-print("ending memory")
+checkpointer = (
+    AgentCoreMemorySaver(memory_id=memory_id, region_name=region) if memory_id else None
+)
 
 # 2. Compile graph with the checkpointer attached
 agent_graph = graph.compile(checkpointer=checkpointer)

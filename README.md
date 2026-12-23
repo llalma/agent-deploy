@@ -60,6 +60,8 @@ This creates the template files for a Python agent. Edit them:
 - `Dockerfile`: How to build the image
 - `requirements.txt`: Python dependencies
 
+The template targets AWS, with memory and one model. Set `platform_config.account_id` to your account, and make sure `tags` satisfies the rules in your `agent-cli.yaml`.
+
 ### 2. Create the platform config
 
 Create `agent-cli.yaml` in the directory you run the CLI from (or point to another file with `--config <path>`; it is not resolved relative to `--working-dir`):
@@ -259,7 +261,9 @@ platform_config:
   account_id: "123456789012"
 
 agent_config:
-  name: my-agent
+  name: my_agent
+  runtime_type: Agent # or McpServer
+  network_mode: Public # or Private
   env_vars:
     DEBUG: "true"
     LOG_LEVEL: "info"  # Plain config only. Do not put secrets here (see below)
@@ -268,10 +272,11 @@ memory_config:
   expiry_duration: 15  # Minutes
   strategy: semantic
 
-llm_config:
-  - model: apac.amazon.nova-lite-v1:0
-  - model: apac.amazon.nova-micro-v1:0
-    name: fallback
+models:
+  - name: primary
+    model: apac.amazon.nova-lite-v1:0
+  - name: fallback
+    model: apac.amazon.nova-micro-v1:0
 
 tags:
   environment: dev
@@ -299,6 +304,18 @@ tags:
   cost_center: CC-1234
 ```
 
+#### Models (AWS)
+
+List as many models as the agent needs under `models`. Each gets its own application inference profile, and the profile ARN is passed to the agent as `MODEL_<NAME>`:
+
+```python
+model_id = os.environ["MODEL_PRIMARY"]
+```
+
+- `name` is required and unique (case-insensitive): letters, numbers and single underscores.
+- `model` is a system inference profile ID, such as `apac.amazon.nova-lite-v1:0`. It must be available in the agent's region.
+- `env_vars` must not define the same `MODEL_<NAME>` variables.
+
 #### Secrets in `env_vars`
 
 > **Warning:** Every value in `env_vars` is written into the Terraform/OpenTofu configuration and therefore into the **Terraform state**, in plain text. This applies to all platforms (AWS, Azure and local).
@@ -321,7 +338,7 @@ Deploys an `aws_bedrockagentcore_agent_runtime` with:
 - ECR image repository (created on first push via template)
 - IAM execution role with ECR pull permissions
 - Optional short-term and long-term memory
-- Optional LLM inference profiles
+- Optional application inference profiles for each entry in `models`, passed to the agent as `MODEL_<NAME>`
 
 Requirements:
 - AWS CLI authenticated

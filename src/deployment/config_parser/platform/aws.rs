@@ -10,7 +10,10 @@ use crate::deployment::{
 };
 
 use super::Platform;
-use hcl::{Block, Body, Expression, expr::Traversal};
+use hcl::{
+    Block, Body, Expression,
+    expr::{FuncCall, Traversal, TraversalOperator},
+};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, Clone)]
@@ -352,34 +355,60 @@ impl Platform for AwsPlatform {
         llm_config: &[LLMConfig],
         tags: &HashMap<String, String>,
     ) -> Body {
-        let llm_blocks = llm_config.iter().enumerate().map(|(i, llm_conf)| {
-            let name = match &llm_conf.name {
-                Some(n) => n,
-                None => &format!("{}-llm_{}", agent_config.name, i),
-            };
-            let model_arn = format!(
-                "arn:aws:bedrock:{}:{}:inference-profile/{}",
-                self.region, self.account_id, llm_conf.model
-            );
+        let mut source_blocks = Vec::new();
+        let mut llm_blocks = Vec::new();
+        let mut profile_arns: Vec<Expression> = Vec::new();
+        let mut foundation_model_arns: Vec<Expression> = Vec::new();
 
-            hcl::block!({
-                resource "aws_bedrock_inference_profile" (format!("llm_{}", i)) {{
-                  name        = (name)
+        for llm_conf in llm_config {
+            // The system inference profile, which lists the models it routes to
+            let source_hcl = hcl::block!({
+                data "aws_bedrock_inference_profile" (format!("source_{}", llm_conf.name)) {
+                    inference_profile_id = (&llm_conf.model)
+                }
+            });
+            let source_arn = reference(&source_hcl, Some("inference_profile_arn"));
+            let profile_name = format!("{}-{}", agent_config.name, llm_conf.name);
+
+            let llm_hcl = hcl::block!({
+                resource "aws_bedrock_inference_profile" (format!("llm_{}", llm_conf.name)) {{
+                  name        = (profile_name)
 
                   model_source {{
-                    copy_from = (&model_arn)
+                    copy_from = (source_arn.clone())
                   }}
 
                   tags = (&tags)
                 }}
-            })
-        });
+            });
+            let llm_arn = reference(&llm_hcl, Some("arn"));
 
-        // Fetch the ARN for each application inference profile for use in document policy
-        let llm_references: Vec<Traversal> = llm_blocks
-            .clone()
-            .map(|l| reference(&l, Some("arn")))
-            .collect();
+            agent_config
+                .env_vars
+                .insert(llm_conf.env_var(), Expression::from(llm_arn.clone()));
+
+            // Invoking an application profile is also authorised against the system
+            // profile and every foundation model it can route to
+            profile_arns.push(llm_arn.into());
+            profile_arns.push(source_arn.into());
+            let mut models = reference(&source_hcl, Some("models"));
+            models.operators.push(TraversalOperator::FullSplat);
+            models
+                .operators
+                .push(TraversalOperator::GetAttr("model_arn".into()));
+            foundation_model_arns.push(models.into());
+
+            source_blocks.push(source_hcl);
+            llm_blocks.push(llm_hcl);
+        }
+
+        let resources = foundation_model_arns
+            .into_iter()
+            .fold(
+                FuncCall::builder("concat").arg(Expression::from(profile_arns)),
+                |call, arns| call.arg(arns),
+            )
+            .build();
 
         let document_policy_hcl = hcl::block!({
             data "aws_iam_policy_document" "llm_invoke" {{
@@ -388,7 +417,7 @@ impl Platform for AwsPlatform {
                       "bedrock:InvokeModel",
                       "bedrock:InvokeModelWithResponseStream"
                     ]
-                    resources = (llm_references)
+                    resources = (Expression::from(resources))
                 }}
             }}
         });
@@ -407,6 +436,7 @@ impl Platform for AwsPlatform {
             .push(reference(&iam_policy_hcl, Some("arn")));
 
         Body::builder()
+            .add_blocks(source_blocks)
             .add_blocks(llm_blocks)
             .add_block(document_policy_hcl)
             .add_block(iam_policy_hcl)
@@ -879,15 +909,6 @@ mod tests {
 
         let model_1 = "apac.amazon.nova-micro-v1:0".to_string();
         let model_2 = "apac.amazon.nova-lite-v1:0".to_string();
-        let llm1 = format!(
-            "arn:aws:bedrock:{}:{}:inference-profile/{}",
-            region, account_id, model_1
-        );
-        let llm2 = format!(
-            "arn:aws:bedrock:{}:{}:inference-profile/{}",
-            region, account_id, model_2
-        );
-
         let mut agent_config = AgentConfig {
             name: agent_name.clone(),
             ..Default::default()
@@ -904,11 +925,11 @@ mod tests {
             &[
                 LLMConfig {
                     model: model_1.clone(),
-                    name: None,
+                    name: "primary".to_string(),
                 },
                 LLMConfig {
                     model: model_2.clone(),
-                    name: Some("test_name".to_string()),
+                    name: "fallback".to_string(),
                 },
             ],
             &tags,
@@ -917,23 +938,31 @@ mod tests {
         let tags_str = serde_json::to_string(&tags).unwrap();
         let expected: hcl::Body = hcl::from_str(&format!(
             r#"
-            resource "aws_bedrock_inference_profile" "llm_0" {{
-              name        = "{agent_name}-llm_0"
+            data "aws_bedrock_inference_profile" "source_primary" {{
+              inference_profile_id = "{model_1}"
+            }}
+
+            data "aws_bedrock_inference_profile" "source_fallback" {{
+              inference_profile_id = "{model_2}"
+            }}
+
+            resource "aws_bedrock_inference_profile" "llm_primary" {{
+              name        = "{agent_name}-primary"
 
               model_source {{
-                copy_from = "{llm1}"
+                copy_from = data.aws_bedrock_inference_profile.source_primary.inference_profile_arn
               }}
 
               tags = {tags_str}
             }}
-            
-            resource "aws_bedrock_inference_profile" "llm_1" {{
-              name        = "test_name"
+
+            resource "aws_bedrock_inference_profile" "llm_fallback" {{
+              name        = "{agent_name}-fallback"
 
               model_source {{
-                copy_from = "{llm2}"
+                copy_from = data.aws_bedrock_inference_profile.source_fallback.inference_profile_arn
               }}
-              
+
               tags = {tags_str}
             }}
 
@@ -943,13 +972,19 @@ mod tests {
                   "bedrock:InvokeModel",
                   "bedrock:InvokeModelWithResponseStream"
                 ]
-                resources = [
-                  resource.aws_bedrock_inference_profile.llm_0.arn,
-                  resource.aws_bedrock_inference_profile.llm_1.arn,
-                ]
+                resources = concat(
+                  [
+                    resource.aws_bedrock_inference_profile.llm_primary.arn,
+                    data.aws_bedrock_inference_profile.source_primary.inference_profile_arn,
+                    resource.aws_bedrock_inference_profile.llm_fallback.arn,
+                    data.aws_bedrock_inference_profile.source_fallback.inference_profile_arn
+                  ],
+                  data.aws_bedrock_inference_profile.source_primary.models[*].model_arn,
+                  data.aws_bedrock_inference_profile.source_fallback.models[*].model_arn
+                )
               }}
             }}
-                
+
             resource "aws_iam_policy" "llm_policy" {{
               name = "{agent_name}_BedrockAgentCoreLLMUsagePolicy"
               description = "Allows agent to call defined LLMs"
@@ -960,6 +995,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(actual, expected);
+        assert!(agent_config.env_vars.contains_key("MODEL_PRIMARY"));
+        assert!(agent_config.env_vars.contains_key("MODEL_FALLBACK"));
         assert_eq!(
             platform.iam_policy_attachments,
             vec![

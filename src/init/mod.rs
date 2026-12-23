@@ -29,7 +29,22 @@ pub fn create_files(folder_path: impl AsRef<Path>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{config_parser::TagsConfig, deployment::AgentProjectConfig};
     use tempfile::tempdir;
+
+    #[test]
+    fn test_template_config_generates_hcl() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        create_files(temp_dir.path())?;
+
+        let mut config =
+            AgentProjectConfig::new(temp_dir.path().join("agent.yaml"), &TagsConfig::default())?;
+        let generated = hcl::to_string(&config.generate_hcl("v1").generated)?;
+
+        assert!(generated.contains("aws_bedrockagentcore_agent_runtime"));
+        assert!(generated.contains("MODEL_PRIMARY"));
+        Ok(())
+    }
 
     #[test]
     fn test_create_files_writes_embedded_content() -> io::Result<()> {

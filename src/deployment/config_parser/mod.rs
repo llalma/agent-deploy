@@ -39,6 +39,7 @@ pub struct AgentProjectConfig {
     pub platform_config: PlatformConfig,
     pub agent_config: AgentConfig,
     pub memory_config: Option<MemoryConfig>,
+    #[serde(rename = "models", alias = "llm_config")]
     pub llm_config: Option<Vec<LLMConfig>>,
     pub tags: Option<HashMap<String, String>>,
 }
@@ -67,6 +68,15 @@ pub enum AgentConfigError {
     #[error(transparent)]
     Tags(#[from] TagValidationError),
 
+    #[error("Invalid model name '{0}': use letters, numbers and single underscores")]
+    InvalidModelName(String),
+
+    #[error("Model name '{0}' is used more than once (names are case-insensitive)")]
+    DuplicateModelName(String),
+
+    #[error("env_vars '{0}' clashes with the variable generated for a model")]
+    ModelEnvVarClash(String),
+
     #[error("VPC Config missing when in private network mode")]
     MissingVpcConfig,
 
@@ -88,6 +98,7 @@ impl AgentProjectConfig {
 
         config.validate_tags(tags_config)?;
         config.validate_network()?;
+        config.validate_models()?;
 
         Ok(config)
     }
@@ -114,6 +125,27 @@ impl AgentProjectConfig {
             PlatformConfig::Azure(_azure) => todo!("Azure not implmented"),
             PlatformConfig::Local(_local) => todo!("Azure not implmented"),
         }
+        Ok(())
+    }
+
+    fn validate_models(&self) -> Result<(), AgentConfigError> {
+        // Single underscores only, as AWS rejects consecutive separators in profile names
+        let valid_name = Regex::new(r"^[A-Za-z0-9]+(_[A-Za-z0-9]+)*$").expect("valid regex");
+        let mut seen = HashSet::new();
+
+        for model in self.llm_config.iter().flatten() {
+            if !valid_name.is_match(&model.name) {
+                return Err(AgentConfigError::InvalidModelName(model.name.clone()));
+            }
+            let env_var = model.env_var();
+            if self.agent_config.env_vars.contains_key(&env_var) {
+                return Err(AgentConfigError::ModelEnvVarClash(env_var));
+            }
+            if !seen.insert(env_var) {
+                return Err(AgentConfigError::DuplicateModelName(model.name.clone()));
+            }
+        }
+
         Ok(())
     }
 
@@ -208,5 +240,82 @@ impl AgentProjectConfig {
             terraform: terraform_hcl,
             generated: return_body,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_models(yaml: &str) -> AgentProjectConfig {
+        AgentProjectConfig {
+            llm_config: Some(serde_yaml::from_str(yaml).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_models_key_and_legacy_alias_parse() {
+        for key in ["models", "llm_config"] {
+            let yaml = format!(
+                "platform_config: {{provider: local}}\n\
+                 agent_config: {{name: a, runtime_type: Agent, network_mode: Public}}\n\
+                 {key}: [{{name: primary, model: m}}]"
+            );
+            let config: AgentProjectConfig = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(config.llm_config.unwrap()[0].env_var(), "MODEL_PRIMARY");
+        }
+    }
+
+    #[test]
+    fn test_example_with_models_is_valid() {
+        let config: AgentProjectConfig =
+            serde_yaml::from_str(include_str!("../../../examples/ex1/agent.yaml")).unwrap();
+        config.validate_models().unwrap();
+        assert_eq!(config.llm_config.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_model_name_is_required() {
+        assert!(serde_yaml::from_str::<LLMConfig>("model: m").is_err());
+    }
+
+    #[test]
+    fn test_model_names_are_validated() {
+        let ok = with_models("[{name: primary, model: m}, {name: fall_back2, model: m}]");
+        assert!(ok.validate_models().is_ok());
+
+        for name in ["''", "has-hyphen", "has space", "a__b", "_a", "a_"] {
+            let config = with_models(&format!("[{{name: {name}, model: m}}]"));
+            assert!(
+                matches!(
+                    config.validate_models(),
+                    Err(AgentConfigError::InvalidModelName(_))
+                ),
+                "{name} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn test_duplicate_model_names_are_rejected() {
+        let config = with_models("[{name: primary, model: a}, {name: PRIMARY, model: b}]");
+        assert!(matches!(
+            config.validate_models(),
+            Err(AgentConfigError::DuplicateModelName(_))
+        ));
+    }
+
+    #[test]
+    fn test_model_env_var_clash_is_rejected() {
+        let mut config = with_models("[{name: primary, model: m}]");
+        config
+            .agent_config
+            .env_vars
+            .insert("MODEL_PRIMARY".to_string(), Expression::from("x"));
+        assert!(matches!(
+            config.validate_models(),
+            Err(AgentConfigError::ModelEnvVarClash(_))
+        ));
     }
 }
