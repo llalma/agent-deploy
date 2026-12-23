@@ -5,6 +5,7 @@
 **/terraform.tfstate.backup
 **/.terraform/
 **/.terraform*
+**/.terraform.*
 **/backend.tf
 **/plan.out
 
@@ -19,3 +20,4 @@ devenv.local.yaml
 # pre-commit
 .pre-commit-config.yaml
 /devenv.lock
+/examples/aws_mcp_server/call_gateway.py

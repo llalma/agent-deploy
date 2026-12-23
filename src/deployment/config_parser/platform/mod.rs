@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 pub mod aws;
 use crate::deployment::config_parser::agent::AgentConfig;
+use crate::deployment::config_parser::gateway::GatewayConfig;
 use crate::deployment::config_parser::llm::LLMConfig;
 use crate::deployment::config_parser::memory::MemoryConfig;
 
@@ -95,4 +96,9 @@ pub trait Platform {
     ) -> Body;
     fn get_os_arch(&self) -> String;
     fn get_image_uri(&self, agent_config: &AgentConfig, tag: String) -> String;
+    fn create_gateway_hcl(
+        &self,
+        agent_config: &AgentConfig,
+        gateway_config: &GatewayConfig,
+    ) -> Body;
 }
