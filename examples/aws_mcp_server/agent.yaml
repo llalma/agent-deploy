@@ -2,13 +2,13 @@ platform_config:
   provider: aws
   region: ap-southeast-2
   account_id: "12345"
-  network:
-    security_group_ids: 
-      - sg-04696e41852dfa75d
-    subnet_ids: 
-      - subnet-0def1471fd147f2e2
 agent_config:
-  name: mcp_server
+  name: mcp_server_4
   runtime_type: McpServer
-  network_mode: Private
+  network_mode: Public 
+gateway_config:
+  id: gateway-quick-start-0d4f3f-ie0i2ytdaw
+  auth:
+    iam: 
+      service: bedrock-agentcore
 

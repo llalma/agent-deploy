@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::deployment::{
     config_parser::{
         agent::{AgentConfig, NetworkMode, RuntimeType},
+        gateway::{GatewayAuth, GatewayConfig},
         llm::LLMConfig,
         memory::MemoryConfig,
         observability::ObservabilityConfig,
@@ -290,6 +291,7 @@ impl Platform for AwsPlatform {
             .add_block(provider.build())
             .build()
     }
+
     fn create_agent_hcl(&mut self, agent_config: &AgentConfig, tag: &str) -> Body {
         // Assume policy
         let assume_policy_hcl = hcl::block!({
@@ -390,7 +392,11 @@ impl Platform for AwsPlatform {
             }
         };
 
-        agent_hcl.body.0.insert(4, network_config.into());
+        // Add networking config to hcl
+        agent_hcl
+            .body
+            .0
+            .insert(agent_hcl.body.0.len(), network_config.into());
 
         Body::builder()
             .add_block(assume_policy_hcl)
@@ -605,6 +611,75 @@ impl Platform for AwsPlatform {
             .add_block(document_policy_hcl)
             .add_block(iam_policy_hcl)
             .build()
+    }
+
+    fn create_gateway_hcl(
+        &self,
+        agent_config: &AgentConfig,
+        gateway_config: &GatewayConfig,
+    ) -> Body {
+        let credential_provider = match &gateway_config.auth {
+            GatewayAuth::OAuth {
+                provider,
+                grant_type,
+                scopes,
+            } => hcl::block!({
+                credential_provider_configuration {
+                    oauth {
+                        provider_arn       = (provider)
+                        scopes             = (scopes)
+                        grant_type         = (grant_type.to_uppercase())
+                    }
+                }
+            }),
+            GatewayAuth::JWT {} => hcl::block!({
+                credential_provider_configuration {
+                    jwt_passthrough {}
+                }
+            }),
+            GatewayAuth::IAMRole { service } => {
+                // If service is provided confgiure with service in iam_role gateway
+                if let Some(s) = service {
+                    hcl::block!({
+                        credential_provider_configuration {
+                            gateway_iam_role {
+                                service = s
+                            }
+                        }
+                    })
+                } else {
+                    hcl::block!({
+                        credential_provider_configuration {
+                            gateway_iam_role {}
+                        }
+                    })
+                }
+            }
+        };
+
+        let endpoint = TemplateExpr::from(format!(
+            "https://bedrock-agentcore.{}.amazonaws.com/runtimes/${{urlencode(resource.aws_bedrockagentcore_agent_runtime.runtime.agent_runtime_arn)}}/invocations?qualifier=DEFAULT",
+            self.region
+        ));
+
+        let gateway_target_name = format!("{}-target", agent_config.name.replace("_", "-"));
+        let mut gateway_target = hcl::block!({
+            resource "aws_bedrockagentcore_gateway_target" "gateway_registration" {
+                name               = (gateway_target_name)
+                gateway_identifier = (&gateway_config.id)
+
+                target_configuration {
+                    mcp {
+                        mcp_server {
+                            endpoint = (endpoint)
+                        }
+                    }
+                }
+            }
+        });
+        gateway_target.body.0.insert(2, credential_provider.into());
+
+        Body::builder().add_block(gateway_target).build()
     }
 }
 
@@ -1070,17 +1145,121 @@ mod tests {
                 "key" = aws_instance.id
               }}
 
-              {network_block}
-
               protocol_configuration {{
                 server_protocol = "{server_protocol}"
               }}
+              
+              {network_block}
+
             }}
             "#,
         ))
         .unwrap();
 
         assert_eq!(actual, expected)
+    }
+
+    fn oauth_auth() -> GatewayAuth {
+        GatewayAuth::OAuth {
+            provider: "provider".to_string(),
+            grant_type: "AUTHORIZATION_CODE".to_string(),
+            scopes: vec!["read".to_string(), "write".to_string()],
+        }
+    }
+
+    fn jwt_auth() -> GatewayAuth {
+        GatewayAuth::JWT {}
+    }
+
+    fn iam_auth() -> GatewayAuth {
+        GatewayAuth::IAMRole { service: None }
+    }
+
+    #[rstest]
+    #[case::oauth(oauth_auth())]
+    #[case::jwt(jwt_auth())]
+    #[case::iam(iam_auth())]
+    fn test_gateway(#[case] auth_type: GatewayAuth) {
+        let agent_name = "agent_name".to_string();
+        let gateway_id = "gateway_id".to_string();
+        let region = "ap-southeast-2";
+
+        let agent_config = AgentConfig {
+            name: agent_name.clone(),
+            ..Default::default()
+        };
+        let gateway_config = GatewayConfig {
+            id: gateway_id.clone(),
+            auth: auth_type,
+        };
+
+        let platform = AwsPlatform {
+            region: region.to_string(),
+            ..Default::default()
+        };
+
+        let actual = platform.create_gateway_hcl(&agent_config, &gateway_config);
+
+        let credential_provider = match &gateway_config.auth {
+            GatewayAuth::OAuth {
+                provider,
+                grant_type,
+                scopes,
+            } => {
+                let scopes = scopes
+                    .iter()
+                    .map(|scope| format!("\"{scope}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    r#"
+                    credential_provider_configuration {{
+                        oauth {{
+                            provider_arn       = "{provider}"
+                            scopes             = [{scopes}]
+                            grant_type         = "{}"
+                        }}
+                    }}
+                    "#,
+                    grant_type.to_uppercase()
+                )
+            }
+            GatewayAuth::JWT {} => r#"
+                credential_provider_configuration {
+                    jwt_passthrough {}
+                }
+                "#
+            .to_string(),
+            GatewayAuth::IAMRole { service: _ } => r#"
+                credential_provider_configuration {
+                    gateway_iam_role {}
+                }
+                "#
+            .to_string(),
+        };
+
+        let target_name = format!("{}-target", agent_name.replace("_", "-"));
+        let expected: hcl::Body = hcl::from_str(&format!(
+            r#"
+            resource "aws_bedrockagentcore_gateway_target" "gateway_registration" {{
+                name               = "{target_name}"
+                gateway_identifier = "{gateway_id}"
+
+                {credential_provider}
+
+                target_configuration {{
+                    mcp {{
+                        mcp_server {{
+                            endpoint = "https://bedrock-agentcore.{region}.amazonaws.com/runtimes/${{urlencode(resource.aws_bedrockagentcore_agent_runtime.runtime.agent_runtime_arn)}}/invocations?qualifier=DEFAULT"
+                        }}
+                    }}
+                }}
+            }}
+            "#
+        ))
+        .unwrap();
+
+        assert_eq!(actual, expected);
     }
 
     #[test]
