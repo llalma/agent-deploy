@@ -90,11 +90,7 @@ fn prepare_terraform_plan(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let mut agent_config =
         AgentProjectConfig::new(working_dir.join("agent.yaml"), &app_config.tags)?;
-    if let Some(template) = app_config.build_config.image_repository.creation_template() {
-        agent_config
-            .platform_config
-            .set_repository_prefix(template.to_string());
-    }
+    agent_config.apply_platform_settings(app_config);
     let hcl_bodies = agent_config.generate_hcl(tag);
 
     // State is not reliant on platform of agent
@@ -172,11 +168,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Load the agent project config (agent.yaml)
     let mut agent_config =
         AgentProjectConfig::new(cli.working_dir.join("agent.yaml"), &app_config.tags)?;
-    if let Some(template) = app_config.build_config.image_repository.creation_template() {
-        agent_config
-            .platform_config
-            .set_repository_prefix(template.to_string());
-    }
+    agent_config.apply_platform_settings(&app_config);
 
     if agent_config.platform_config.is_experimental() {
         log::warn!(
@@ -236,7 +228,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tag,
             )?;
 
-            build_system.push(&agent_config.platform_config)?;
+            build_system.push(
+                &agent_config.platform_config,
+                &agent_config.agent_config,
+                &agent_config.tags.clone().unwrap_or_default(),
+            )?;
         }
         Commands::Plan { tag } => {
             let changes_required = prepare_terraform_plan(
@@ -283,7 +279,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?;
 
             build_system.build()?;
-            build_system.push(&agent_config.platform_config)?;
+            build_system.push(
+                &agent_config.platform_config,
+                &agent_config.agent_config,
+                &agent_config.tags.clone().unwrap_or_default(),
+            )?;
             run_apply(
                 Action::Deploy,
                 &cli.working_dir,

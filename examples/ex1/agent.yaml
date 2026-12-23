@@ -4,15 +4,18 @@ platform_config:
   account_id: "123456789012"
 agent_config:
   name: test_agent
+  runtime_type: Agent # or McpServer
+  network_mode: Public # or Private
   env_vars:
     test: test
 memory_config:
   expiry_duration: 15
   strategy: semantic
-llm_config:
-  - model: apac.amazon.nova-lite-v1:0
-  - model: apac.amazon.nova-micro-v1:0
-    name: test2
+models:
+  - name: primary
+    model: apac.amazon.nova-lite-v1:0
+  - name: fallback
+    model: apac.amazon.nova-micro-v1:0
 tags:
   tag1: val1
   tag2: A-000000

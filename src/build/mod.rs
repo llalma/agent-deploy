@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io::Write,
     path::Path,
     process::{Command, Stdio},
@@ -17,6 +18,8 @@ pub enum BuildError {
     BuildFailed(String),
     #[error("Image push failed (is your container tool logged in to the registry?): {0}")]
     PushFailed(String),
+    #[error("Image pushed, but tagging the repository failed: {0}")]
+    TaggingFailed(String),
     #[error("Docker Login Failed: {0}")]
     LoginFailed(String),
 }
@@ -181,7 +184,12 @@ impl BuildSystem {
         Ok(())
     }
 
-    pub fn push<T: Platform>(&self, platform: &T) -> Result<(), BuildError> {
+    pub fn push<T: Platform>(
+        &self,
+        platform: &T,
+        agent_config: &AgentConfig,
+        tags: &HashMap<String, String>,
+    ) -> Result<(), BuildError> {
         // A platform with no registry login (local) has nowhere to push to
         if platform.registry_login(self.system.as_ref(), "").is_none() {
             log::info!("Platform has no image registry. Skipping push");
@@ -205,6 +213,20 @@ impl BuildSystem {
         }
 
         log::info!("Successfully pushed image");
+
+        // The repository only exists once something has been pushed to it
+        if let Some(mut cmd) = platform.repository_tag_command(agent_config, tags) {
+            let status = cmd
+                .stdout(Stdio::null())
+                .status()
+                .map_err(|e| BuildError::TaggingFailed(e.to_string()))?;
+            if !status.success() {
+                return Err(BuildError::TaggingFailed(format!(
+                    "Tagging failed with exit status: {status}"
+                )));
+            }
+            log::info!("Successfully tagged repository");
+        }
 
         Ok(())
     }
@@ -444,6 +466,13 @@ mod tests {
             system: BuildSystems::NotAnExecutable,
             ..Default::default()
         };
-        assert_eq!(build_system.push(&PlatformConfig::default()), Ok(()));
+        assert_eq!(
+            build_system.push(
+                &PlatformConfig::default(),
+                &AgentConfig::default(),
+                &HashMap::new()
+            ),
+            Ok(())
+        );
     }
 }

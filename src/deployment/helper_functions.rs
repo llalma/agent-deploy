@@ -37,11 +37,14 @@ pub fn backend_hcl(state: &StateBackend, key: &str) -> Option<Body> {
         StateBackend::Local => None,
         StateBackend::S3 { bucket, region } => Some(hcl::body!({
             terraform {
+                // S3 lock files need at least this version
+                required_version = ">= 1.10"
                 backend "s3" {{
                     bucket  = (bucket)
                     key     = (key)
                     region  = (region)
                     encrypt = true
+                    use_lockfile = true
                 }}
             }
         })),
@@ -125,11 +128,13 @@ mod tests {
         let expected: Body = hcl::from_str(
             r#"
             terraform {
+              required_version = ">= 1.10"
               backend "s3" {
                 bucket  = "my-bucket"
                 key     = "agent/terraform.tfstate"
                 region  = "ap-southeast-2"
                 encrypt = true
+                use_lockfile = true
               }
             }
             "#,

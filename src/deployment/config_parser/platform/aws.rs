@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::deployment::{
     config_parser::{
@@ -6,6 +6,8 @@ use crate::deployment::{
         gateway::{GatewayAuth, GatewayConfig},
         llm::LLMConfig,
         memory::MemoryConfig,
+        observability::ObservabilityConfig,
+        permissions::PermissionConfig,
     },
     helper_functions::reference,
 };
@@ -13,7 +15,7 @@ use crate::deployment::{
 use super::Platform;
 use hcl::{
     Block, Body, Expression,
-    expr::{TemplateExpr, Traversal},
+    expr::{FuncCall, TemplateExpr, Traversal, TraversalOperator},
 };
 use serde::Deserialize;
 
@@ -31,6 +33,9 @@ pub struct AwsPlatform {
     #[serde(default)]
     pub network: Option<AwsNetworkConfig>,
 
+    /// Comes from the top level `observability`, not `platform_config`
+    #[serde(skip)]
+    pub observability: ObservabilityConfig,
     #[serde(skip)]
     pub iam_policy_attachments: Vec<Traversal>,
     #[serde(
@@ -46,9 +51,18 @@ impl Default for AwsPlatform {
             region: "ap-southeast-2".to_string(),
             account_id: "1111".to_string(),
             network: None,
+            observability: ObservabilityConfig::default(),
             iam_policy_attachments: Vec::new(),
             repository_prefix: crate::config_parser::default_creation_template(),
         }
+    }
+}
+
+/// The resource label of the policy being attached, e.g. `agent_memory`.
+fn policy_label(policy: &Traversal) -> String {
+    match policy.operators.get(1) {
+        Some(TraversalOperator::GetAttr(label)) => label.to_string(),
+        _ => unreachable!("policy references are built from resource blocks"),
     }
 }
 
@@ -60,6 +74,93 @@ impl AwsPlatform {
             crate::config_parser::ROOT_TEMPLATE => agent_config.name.clone(),
             prefix => format!("{}/{}", prefix.trim_end_matches('/'), agent_config.name),
         }
+    }
+
+    /// The minimum a runtime needs: pull its image, plus the observability the agent
+    /// asks for. Anything else is declared by the agent under `permissions`.
+    fn runtime_policy_document(&self, agent_config: &AgentConfig) -> Block {
+        let repository = format!(
+            "arn:aws:ecr:{}:{}:repository/{}",
+            self.region,
+            self.account_id,
+            self.repository_name(agent_config)
+        );
+
+        let mut statements = vec![
+            hcl::block!({
+                statement {
+                    effect = "Allow"
+                    actions = ["ecr:GetAuthorizationToken"]
+                    resources = ["*"]
+                }
+            }),
+            hcl::block!({
+                statement {
+                    effect = "Allow"
+                    actions = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+                    resources = [(repository)]
+                }
+            }),
+        ];
+
+        if self.observability.logs {
+            let logs = format!(
+                "arn:aws:logs:{}:{}:log-group:/aws/bedrock-agentcore/runtimes/*",
+                self.region, self.account_id
+            );
+            let log_streams = format!("{logs}:log-stream:*");
+            statements.push(hcl::block!({
+                statement {
+                    effect = "Allow"
+                    actions = ["logs:CreateLogGroup", "logs:DescribeLogStreams"]
+                    resources = [(logs)]
+                }
+            }));
+            statements.push(hcl::block!({
+                statement {
+                    effect = "Allow"
+                    actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+                    resources = [(log_streams)]
+                }
+            }));
+        }
+
+        if self.observability.tracing {
+            statements.push(hcl::block!({
+                statement {
+                    effect = "Allow"
+                    actions = [
+                        "xray:PutTraceSegments",
+                        "xray:PutTelemetryRecords",
+                        "xray:GetSamplingRules",
+                        "xray:GetSamplingTargets"
+                    ]
+                    resources = ["*"]
+                }
+            }));
+        }
+
+        if self.observability.metrics {
+            statements.push(hcl::block!({
+                statement {
+                    effect = "Allow"
+                    actions = ["cloudwatch:PutMetricData"]
+                    resources = ["*"]
+
+                    condition {
+                        test = "StringEquals"
+                        variable = "cloudwatch:namespace"
+                        values = ["bedrock-agentcore"]
+                    }
+                }
+            }));
+        }
+
+        Block::builder("data")
+            .add_label("aws_iam_policy_document")
+            .add_label("runtime_document")
+            .add_blocks(statements)
+            .build()
     }
 }
 
@@ -126,8 +227,54 @@ impl Platform for AwsPlatform {
             tag
         )
     }
-    fn create_provider(&self) -> Body {
-        hcl::body!({
+    fn repository_tag_command(
+        &self,
+        agent_config: &AgentConfig,
+        tags: &HashMap<String, String>,
+    ) -> Option<std::process::Command> {
+        if tags.is_empty() {
+            return None;
+        }
+        let tag_list: Vec<_> = BTreeMap::from_iter(tags)
+            .into_iter()
+            .map(|(key, value)| serde_json::json!({ "Key": key, "Value": value }))
+            .collect();
+
+        let mut cmd = std::process::Command::new("aws");
+        cmd.args([
+            "ecr",
+            "tag-resource",
+            "--region",
+            &self.region,
+            "--resource-arn",
+            &format!(
+                "arn:aws:ecr:{}:{}:repository/{}",
+                self.region,
+                self.account_id,
+                self.repository_name(agent_config)
+            ),
+            "--tags",
+            &serde_json::Value::from(tag_list).to_string(),
+        ]);
+        Some(cmd)
+    }
+
+    fn create_provider(&self, tags: &HashMap<String, String>) -> Body {
+        let mut provider = Block::builder("provider")
+            .add_label("aws")
+            .add_attribute(("region", self.region.as_str()));
+
+        if !tags.is_empty() {
+            // Sorted so the generated file is stable between runs
+            let tags = Expression::from_iter(BTreeMap::from_iter(tags.clone()));
+            provider = provider.add_block(
+                Block::builder("default_tags")
+                    .add_attribute(("tags", tags))
+                    .build(),
+            );
+        }
+
+        let terraform = hcl::block!({
             terraform {
                 required_version = ">= 1.0"
                 required_providers {
@@ -137,11 +284,12 @@ impl Platform for AwsPlatform {
                     }
                 }
             }
+        });
 
-            provider "aws" {{
-                region = (&self.region)
-            }}
-        })
+        Body::builder()
+            .add_block(terraform)
+            .add_block(provider.build())
+            .build()
     }
 
     fn create_agent_hcl(&mut self, agent_config: &AgentConfig, tag: &str) -> Body {
@@ -160,44 +308,18 @@ impl Platform for AwsPlatform {
             }
         });
 
-        // Permission policy
-        let permission_policy_document_hcl = hcl::block!({
-            data "aws_iam_policy_document" "permission_document" {
-                statement {
-                    effect = "Allow"
-                    actions = [
-                        "ecr:GetAuthorizationToken"
-                    ]
-                    resources = ["*"]
-                }
-
-                statement {
-                    effect = "Allow"
-                    actions = [
-                        "ecr:BatchGetImage",
-                        "ecr:GetDownloadUrlForLayer",
-                        "ecr:BatchCheckLayerAvailability"
-                    ]
-                    resources = [
-                            (format!("arn:aws:ecr:{}:{}:repository/{}", &self.region, &self.account_id, self.repository_name(agent_config)))
-                    ]
-                }
-            }
-        });
-
-        // Create iam_policy for permissions
-        let resource_name = format!("{}_AgentCoreECRPermissions", agent_config.name);
-        let permission_iam_policy_hcl = hcl::block!({
-            resource "aws_iam_policy" "agent_ecr_permissions" {{
-              name        = (resource_name)
-              description = "Grants read access for ecr"
-              policy      = (reference(&permission_policy_document_hcl, Some("json")))
+        // Baseline permissions every runtime gets
+        let runtime_document_hcl = self.runtime_policy_document(agent_config);
+        let runtime_policy_name = format!("{}_AgentCoreRuntimePermissions", agent_config.name);
+        let runtime_iam_policy_hcl = hcl::block!({
+            resource "aws_iam_policy" "agent_runtime_permissions" {{
+              name        = (runtime_policy_name)
+              description = "Image pull and observability for the agent runtime"
+              policy      = (reference(&runtime_document_hcl, Some("json")))
             }}
         });
-
-        // Add the permisison policy attachment to vec
         self.iam_policy_attachments
-            .insert(0, reference(&permission_iam_policy_hcl, Some("arn")));
+            .insert(0, reference(&runtime_iam_policy_hcl, Some("arn")));
 
         // Create IAM role with assume_role_policy and attach the iam_policy
         let iam_role_hcl = hcl::block!({
@@ -207,13 +329,13 @@ impl Platform for AwsPlatform {
             }
         });
 
+        // Named after the policy, so adding or removing one leaves the others alone
         let policy_attachments_hcl: Vec<Block> = self
             .iam_policy_attachments
             .iter()
-            .enumerate()
-            .map(|(index, iam_policy_reference)| {
+            .map(|iam_policy_reference| {
                 hcl::block!({
-                    resource "aws_iam_role_policy_attachment" (format!("attachment_{}", index)) {
+                    resource "aws_iam_role_policy_attachment" (policy_label(iam_policy_reference)) {
                         role = (reference(&iam_role_hcl, Some("name")))
                         policy_arn = (iam_policy_reference)
                     }
@@ -279,10 +401,58 @@ impl Platform for AwsPlatform {
         Body::builder()
             .add_block(assume_policy_hcl)
             .add_block(iam_role_hcl)
-            .add_block(permission_policy_document_hcl)
-            .add_block(permission_iam_policy_hcl)
+            .add_block(runtime_document_hcl)
+            .add_block(runtime_iam_policy_hcl)
             .add_blocks(policy_attachments_hcl)
             .add_block(agent_hcl)
+            .build()
+    }
+    fn set_observability(&mut self, observability: ObservabilityConfig) {
+        self.observability = observability;
+    }
+
+    fn create_permissions_hcl(
+        &mut self,
+        agent_config: &AgentConfig,
+        permissions: &[PermissionConfig],
+    ) -> Body {
+        if permissions.is_empty() {
+            return Body::builder().build();
+        }
+
+        let statements = permissions.iter().map(|permission| {
+            let resources: Vec<String> = permission
+                .resources
+                .iter()
+                .map(|r| permission.expand(r, &self.region, &self.account_id))
+                .collect();
+
+            Block::builder("statement")
+                .add_attribute(("effect", "Allow"))
+                .add_attribute(("actions", Expression::from_iter(permission.actions.clone())))
+                .add_attribute(("resources", Expression::from_iter(resources)))
+                .build()
+        });
+        let document_hcl = Block::builder("data")
+            .add_label("aws_iam_policy_document")
+            .add_label("custom_permissions")
+            .add_blocks(statements)
+            .build();
+
+        let policy_name = format!("{}_AgentCoreCustomPermissions", agent_config.name);
+        let iam_policy_hcl = hcl::block!({
+            resource "aws_iam_policy" "agent_custom_permissions" {{
+              name        = (policy_name)
+              description = "Permissions declared in the agent's agent.yaml"
+              policy      = (reference(&document_hcl, Some("json")))
+            }}
+        });
+        self.iam_policy_attachments
+            .push(reference(&iam_policy_hcl, Some("arn")));
+
+        Body::builder()
+            .add_block(document_hcl)
+            .add_block(iam_policy_hcl)
             .build()
     }
 
@@ -356,40 +526,59 @@ impl Platform for AwsPlatform {
             .build()
     }
 
-    fn create_llm_hcl(
-        &mut self,
-        agent_config: &mut AgentConfig,
-        llm_config: &[LLMConfig],
-        tags: &HashMap<String, String>,
-    ) -> Body {
-        let llm_blocks = llm_config.iter().enumerate().map(|(i, llm_conf)| {
-            let name = match &llm_conf.name {
-                Some(n) => n,
-                None => &format!("{}-llm_{}", agent_config.name, i),
-            };
-            let model_arn = format!(
-                "arn:aws:bedrock:{}:{}:inference-profile/{}",
-                self.region, self.account_id, llm_conf.model
-            );
+    fn create_llm_hcl(&mut self, agent_config: &mut AgentConfig, llm_config: &[LLMConfig]) -> Body {
+        let mut source_blocks = Vec::new();
+        let mut llm_blocks = Vec::new();
+        let mut profile_arns: Vec<Expression> = Vec::new();
+        let mut foundation_model_arns: Vec<Expression> = Vec::new();
 
-            hcl::block!({
-                resource "aws_bedrock_inference_profile" (format!("llm_{}", i)) {{
-                  name        = (name)
+        for llm_conf in llm_config {
+            // The system inference profile, which lists the models it routes to
+            let source_hcl = hcl::block!({
+                data "aws_bedrock_inference_profile" (format!("source_{}", llm_conf.name)) {
+                    inference_profile_id = (&llm_conf.model)
+                }
+            });
+            let source_arn = reference(&source_hcl, Some("inference_profile_arn"));
+            let profile_name = format!("{}-{}", agent_config.name, llm_conf.name);
+
+            let llm_hcl = hcl::block!({
+                resource "aws_bedrock_inference_profile" (format!("llm_{}", llm_conf.name)) {{
+                  name        = (profile_name)
 
                   model_source {{
-                    copy_from = (&model_arn)
+                    copy_from = (source_arn.clone())
                   }}
-
-                  tags = (&tags)
                 }}
-            })
-        });
+            });
+            let llm_arn = reference(&llm_hcl, Some("arn"));
 
-        // Fetch the ARN for each application inference profile for use in document policy
-        let llm_references: Vec<Traversal> = llm_blocks
-            .clone()
-            .map(|l| reference(&l, Some("arn")))
-            .collect();
+            agent_config
+                .env_vars
+                .insert(llm_conf.env_var(), Expression::from(llm_arn.clone()));
+
+            // Invoking an application profile is also authorised against the system
+            // profile and every foundation model it can route to
+            profile_arns.push(llm_arn.into());
+            profile_arns.push(source_arn.into());
+            let mut models = reference(&source_hcl, Some("models"));
+            models.operators.push(TraversalOperator::FullSplat);
+            models
+                .operators
+                .push(TraversalOperator::GetAttr("model_arn".into()));
+            foundation_model_arns.push(models.into());
+
+            source_blocks.push(source_hcl);
+            llm_blocks.push(llm_hcl);
+        }
+
+        let resources = foundation_model_arns
+            .into_iter()
+            .fold(
+                FuncCall::builder("concat").arg(Expression::from(profile_arns)),
+                |call, arns| call.arg(arns),
+            )
+            .build();
 
         let document_policy_hcl = hcl::block!({
             data "aws_iam_policy_document" "llm_invoke" {{
@@ -398,7 +587,7 @@ impl Platform for AwsPlatform {
                       "bedrock:InvokeModel",
                       "bedrock:InvokeModelWithResponseStream"
                     ]
-                    resources = (llm_references)
+                    resources = (Expression::from(resources))
                 }}
             }}
         });
@@ -417,6 +606,7 @@ impl Platform for AwsPlatform {
             .push(reference(&iam_policy_hcl, Some("arn")));
 
         Body::builder()
+            .add_blocks(source_blocks)
             .add_blocks(llm_blocks)
             .add_block(document_policy_hcl)
             .add_block(iam_policy_hcl)
@@ -537,7 +727,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(platform.create_provider(), expected);
+        assert_eq!(platform.create_provider(&HashMap::new()), expected);
     }
 
     #[test]
@@ -849,6 +1039,11 @@ mod tests {
             region: region.to_string(),
             network,
             iam_policy_attachments: vec![policy_reference_1, policy_reference_2],
+            observability: ObservabilityConfig {
+                logs: true,
+                tracing: true,
+                metrics: true,
+            },
             ..Default::default()
         };
 
@@ -872,52 +1067,69 @@ mod tests {
               assume_role_policy = data.aws_iam_policy_document.assume_document.json
             }}
 
-            data "aws_iam_policy_document" "permission_document" {{
+            data "aws_iam_policy_document" "runtime_document" {{
+              statement {{
+                effect = "Allow"
+                actions = ["ecr:GetAuthorizationToken"]
+                resources = ["*"]
+              }}
+              statement {{
+                effect = "Allow"
+                actions = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+                resources = ["arn:aws:ecr:{region}:{account_id}:repository/test_name"]
+              }}
+              statement {{
+                effect = "Allow"
+                actions = ["logs:CreateLogGroup", "logs:DescribeLogStreams"]
+                resources = ["arn:aws:logs:{region}:{account_id}:log-group:/aws/bedrock-agentcore/runtimes/*"]
+              }}
+              statement {{
+                effect = "Allow"
+                actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+                resources = ["arn:aws:logs:{region}:{account_id}:log-group:/aws/bedrock-agentcore/runtimes/*:log-stream:*"]
+              }}
               statement {{
                 effect = "Allow"
                 actions = [
-                  "ecr:GetAuthorizationToken"
+                  "xray:PutTraceSegments",
+                  "xray:PutTelemetryRecords",
+                  "xray:GetSamplingRules",
+                  "xray:GetSamplingTargets"
                 ]
-                resources = [
-                  "*"
-                ]
+                resources = ["*"]
               }}
-
               statement {{
                 effect = "Allow"
-                actions = [
-                  "ecr:BatchGetImage",
-                  "ecr:GetDownloadUrlForLayer",
-                  "ecr:BatchCheckLayerAvailability"
-                ]
-                resources = [
-                  "arn:aws:ecr:{region}:{account_id}:repository/test_name"
-                ]
+                actions = ["cloudwatch:PutMetricData"]
+                resources = ["*"]
+                condition {{
+                  test = "StringEquals"
+                  variable = "cloudwatch:namespace"
+                  values = ["bedrock-agentcore"]
+                }}
               }}
             }}
 
-            resource "aws_iam_policy" "agent_ecr_permissions" {{
-              name = "{agent_name}_AgentCoreECRPermissions"
-              description = "Grants read access for ecr"
-              policy = data.aws_iam_policy_document.permission_document.json
+            resource "aws_iam_policy" "agent_runtime_permissions" {{
+              name = "{agent_name}_AgentCoreRuntimePermissions"
+              description = "Image pull and observability for the agent runtime"
+              policy = data.aws_iam_policy_document.runtime_document.json
             }}
 
-            resource "aws_iam_role_policy_attachment" "attachment_0" {{
+            resource "aws_iam_role_policy_attachment" "agent_runtime_permissions" {{
               role = resource.aws_iam_role.iam_role.name
-              policy_arn = resource.aws_iam_policy.agent_ecr_permissions.arn
+              policy_arn = resource.aws_iam_policy.agent_runtime_permissions.arn
             }}
 
-
-            resource "aws_iam_role_policy_attachment" "attachment_1" {{
+            resource "aws_iam_role_policy_attachment" "ref_1" {{
               role = resource.aws_iam_role.iam_role.name
               policy_arn = resource.aws_iam_policy.ref_1.arn
             }}
 
-            resource "aws_iam_role_policy_attachment" "attachment_2" {{
+            resource "aws_iam_role_policy_attachment" "ref_2" {{
               role = resource.aws_iam_role.iam_role.name
               policy_arn = resource.aws_iam_policy.ref_2.arn
             }}
-
 
             resource "aws_bedrockagentcore_agent_runtime" "runtime" {{
               agent_runtime_name = "{agent_name}"
@@ -1055,22 +1267,9 @@ mod tests {
         let agent_name = "agent_name".to_string();
         let account_id = "123456789012";
         let region = "ap-southeast-2";
-        let tags = HashMap::from_iter(vec![
-            ("tag1".to_string(), "val1".to_string()),
-            ("tag2".to_string(), "val2".to_string()),
-        ]);
 
         let model_1 = "apac.amazon.nova-micro-v1:0".to_string();
         let model_2 = "apac.amazon.nova-lite-v1:0".to_string();
-        let llm1 = format!(
-            "arn:aws:bedrock:{}:{}:inference-profile/{}",
-            region, account_id, model_1
-        );
-        let llm2 = format!(
-            "arn:aws:bedrock:{}:{}:inference-profile/{}",
-            region, account_id, model_2
-        );
-
         let mut agent_config = AgentConfig {
             name: agent_name.clone(),
             ..Default::default()
@@ -1087,37 +1286,39 @@ mod tests {
             &[
                 LLMConfig {
                     model: model_1.clone(),
-                    name: None,
+                    name: "primary".to_string(),
                 },
                 LLMConfig {
                     model: model_2.clone(),
-                    name: Some("test_name".to_string()),
+                    name: "fallback".to_string(),
                 },
             ],
-            &tags,
         );
 
-        let tags_str = serde_json::to_string(&tags).unwrap();
         let expected: hcl::Body = hcl::from_str(&format!(
             r#"
-            resource "aws_bedrock_inference_profile" "llm_0" {{
-              name        = "{agent_name}-llm_0"
-
-              model_source {{
-                copy_from = "{llm1}"
-              }}
-
-              tags = {tags_str}
+            data "aws_bedrock_inference_profile" "source_primary" {{
+              inference_profile_id = "{model_1}"
             }}
-            
-            resource "aws_bedrock_inference_profile" "llm_1" {{
-              name        = "test_name"
+
+            data "aws_bedrock_inference_profile" "source_fallback" {{
+              inference_profile_id = "{model_2}"
+            }}
+
+            resource "aws_bedrock_inference_profile" "llm_primary" {{
+              name        = "{agent_name}-primary"
 
               model_source {{
-                copy_from = "{llm2}"
+                copy_from = data.aws_bedrock_inference_profile.source_primary.inference_profile_arn
               }}
-              
-              tags = {tags_str}
+            }}
+
+            resource "aws_bedrock_inference_profile" "llm_fallback" {{
+              name        = "{agent_name}-fallback"
+
+              model_source {{
+                copy_from = data.aws_bedrock_inference_profile.source_fallback.inference_profile_arn
+              }}
             }}
 
             data "aws_iam_policy_document" "llm_invoke" {{
@@ -1126,13 +1327,19 @@ mod tests {
                   "bedrock:InvokeModel",
                   "bedrock:InvokeModelWithResponseStream"
                 ]
-                resources = [
-                  resource.aws_bedrock_inference_profile.llm_0.arn,
-                  resource.aws_bedrock_inference_profile.llm_1.arn,
-                ]
+                resources = concat(
+                  [
+                    resource.aws_bedrock_inference_profile.llm_primary.arn,
+                    data.aws_bedrock_inference_profile.source_primary.inference_profile_arn,
+                    resource.aws_bedrock_inference_profile.llm_fallback.arn,
+                    data.aws_bedrock_inference_profile.source_fallback.inference_profile_arn
+                  ],
+                  data.aws_bedrock_inference_profile.source_primary.models[*].model_arn,
+                  data.aws_bedrock_inference_profile.source_fallback.models[*].model_arn
+                )
               }}
             }}
-                
+
             resource "aws_iam_policy" "llm_policy" {{
               name = "{agent_name}_BedrockAgentCoreLLMUsagePolicy"
               description = "Allows agent to call defined LLMs"
@@ -1143,6 +1350,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(actual, expected);
+        assert!(agent_config.env_vars.contains_key("MODEL_PRIMARY"));
+        assert!(agent_config.env_vars.contains_key("MODEL_FALLBACK"));
         assert_eq!(
             platform.iam_policy_attachments,
             vec![
@@ -1153,5 +1362,152 @@ mod tests {
                     .build()
             ]
         )
+    }
+
+    #[test]
+    fn test_provider_default_tags() {
+        let platform = AwsPlatform {
+            region: "us-west-1".to_string(),
+            ..Default::default()
+        };
+        let tags = HashMap::from([
+            ("team".to_string(), "agents".to_string()),
+            ("cost:center".to_string(), "CC 1".to_string()),
+        ]);
+
+        let body = platform.create_provider(&tags);
+        let expected: hcl::Body = hcl::from_str(
+            r#"
+            provider "aws" {
+              region = "us-west-1"
+              default_tags {
+                tags = {
+                  "cost:center" = "CC 1"
+                  "team" = "agents"
+                }
+              }
+            }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(body.blocks().nth(1), expected.blocks().next());
+    }
+
+    #[test]
+    fn test_repository_tag_command() {
+        let mut platform = AwsPlatform {
+            region: "us-west-1".to_string(),
+            account_id: "123".to_string(),
+            ..Default::default()
+        };
+        platform.set_repository_prefix("agents".to_string());
+        let agent_config = AgentConfig {
+            name: "a".to_string(),
+            ..Default::default()
+        };
+
+        assert!(
+            platform
+                .repository_tag_command(&agent_config, &HashMap::new())
+                .is_none()
+        );
+
+        let tags = HashMap::from([("team".to_string(), "x,y".to_string())]);
+        let cmd = platform
+            .repository_tag_command(&agent_config, &tags)
+            .unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            vec![
+                "ecr",
+                "tag-resource",
+                "--region",
+                "us-west-1",
+                "--resource-arn",
+                "arn:aws:ecr:us-west-1:123:repository/agents/a",
+                "--tags",
+                r#"[{"Key":"team","Value":"x,y"}]"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_custom_permissions() {
+        let mut platform = AwsPlatform {
+            region: "us-west-1".to_string(),
+            account_id: "123".to_string(),
+            ..Default::default()
+        };
+        let agent_config = AgentConfig {
+            name: "a".to_string(),
+            ..Default::default()
+        };
+        let permissions = [PermissionConfig {
+            actions: vec!["s3:GetObject".to_string()],
+            resources: vec!["arn:aws:x:${region}:${account_id}:y".to_string()],
+        }];
+
+        let actual = platform.create_permissions_hcl(&agent_config, &permissions);
+        let expected: hcl::Body = hcl::from_str(
+            r#"
+            data "aws_iam_policy_document" "custom_permissions" {
+              statement {
+                effect = "Allow"
+                actions = ["s3:GetObject"]
+                resources = ["arn:aws:x:us-west-1:123:y"]
+              }
+            }
+
+            resource "aws_iam_policy" "agent_custom_permissions" {
+              name = "a_AgentCoreCustomPermissions"
+              description = "Permissions declared in the agent's agent.yaml"
+              policy = data.aws_iam_policy_document.custom_permissions.json
+            }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(actual, expected);
+        assert_eq!(
+            policy_label(&platform.iam_policy_attachments[0]),
+            "agent_custom_permissions"
+        );
+    }
+
+    #[test]
+    fn test_no_custom_permissions_creates_nothing() {
+        let mut platform = AwsPlatform::default();
+        let body = platform.create_permissions_hcl(&AgentConfig::default(), &[]);
+
+        assert_eq!(body, Body::builder().build());
+        assert!(platform.iam_policy_attachments.is_empty());
+    }
+
+    #[rstest]
+    #[case::none(false, false, false)]
+    #[case::logs(true, false, false)]
+    #[case::tracing(false, true, false)]
+    #[case::metrics(false, false, true)]
+    fn test_observability_toggles(
+        #[case] logs: bool,
+        #[case] tracing: bool,
+        #[case] metrics: bool,
+    ) {
+        let mut platform = AwsPlatform::default();
+        platform.set_observability(ObservabilityConfig {
+            logs,
+            tracing,
+            metrics,
+        });
+        let document =
+            hcl::to_string(&platform.runtime_policy_document(&AgentConfig::default())).unwrap();
+
+        // Image pull is always needed
+        assert!(document.contains("ecr:BatchGetImage"));
+        assert_eq!(document.contains("logs:PutLogEvents"), logs);
+        assert_eq!(document.contains("xray:PutTraceSegments"), tracing);
+        assert_eq!(document.contains("cloudwatch:PutMetricData"), metrics);
     }
 }

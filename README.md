@@ -60,6 +60,8 @@ This creates the template files for a Python agent. Edit them:
 - `Dockerfile`: How to build the image
 - `requirements.txt`: Python dependencies
 
+The template targets AWS, with memory and one model. Set `platform_config.account_id` to your account, and make sure `tags` satisfies the rules in your `agent-cli.yaml`.
+
 ### 2. Create the platform config
 
 Create `agent-cli.yaml` in the directory you run the CLI from (or point to another file with `--config <path>`; it is not resolved relative to `--working-dir`):
@@ -204,6 +206,8 @@ tags:
     - name: team  # No validation, any value works
 ```
 
+On AWS, the agent's `tags` are set as the provider's `default_tags`, so every taggable resource Terraform creates gets them. The ECR repository is created by the push instead, so `push` and `deploy` tag it afterwards (needs `ecr:TagResource`). Tags on the repository overwrite creation template tags with the same key. Deploying also needs permission to tag the resources, such as `iam:TagRole` and `iam:TagPolicy`.
+
 #### Build Configuration
 
 ```yaml
@@ -229,6 +233,8 @@ deployment_config:
     bucket: "my-state-bucket"
     region: "us-east-1"
 ```
+
+S3 state is locked with a lock file (`<key>.tflock`) next to the state, which needs OpenTofu or Terraform 1.10 or later. The deploying identity needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the lock file.
 
 **Azure (experimental, not fully implemented yet):**
 
@@ -259,7 +265,9 @@ platform_config:
   account_id: "123456789012"
 
 agent_config:
-  name: my-agent
+  name: my_agent
+  runtime_type: Agent # or McpServer
+  network_mode: Public # or Private
   env_vars:
     DEBUG: "true"
     LOG_LEVEL: "info"  # Plain config only. Do not put secrets here (see below)
@@ -268,10 +276,11 @@ memory_config:
   expiry_duration: 15  # Minutes
   strategy: semantic
 
-llm_config:
-  - model: apac.amazon.nova-lite-v1:0
-  - model: apac.amazon.nova-micro-v1:0
-    name: fallback
+models:
+  - name: primary
+    model: apac.amazon.nova-lite-v1:0
+  - name: fallback
+    model: apac.amazon.nova-micro-v1:0
 
 tags:
   environment: dev
@@ -299,6 +308,52 @@ tags:
   cost_center: CC-1234
 ```
 
+#### Models (AWS)
+
+List as many models as the agent needs under `models`. Each gets its own application inference profile, and the profile ARN is passed to the agent as `MODEL_<NAME>`:
+
+```python
+model_id = os.environ["MODEL_PRIMARY"]
+```
+
+- `name` is required and unique (case-insensitive): letters, numbers and single underscores.
+- `model` is a system inference profile ID, such as `apac.amazon.nova-lite-v1:0`. It must be available in the agent's region.
+- `env_vars` must not define the same `MODEL_<NAME>` variables.
+
+#### Runtime permissions (AWS)
+
+Every runtime role gets the ECR permissions below. Each agent controls the rest with `observability`:
+
+| Permission | Purpose | Scope | Granted |
+| --- | --- | --- | --- |
+| `ecr:GetAuthorizationToken` | Sign in to ECR | `*` | Always |
+| `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` | Pull the agent's image | Its repository | Always |
+| `logs:CreateLogGroup`, `logs:DescribeLogStreams` | Set up runtime logs | AgentCore runtime log groups | `logs` (default on) |
+| `logs:CreateLogStream`, `logs:PutLogEvents` | Write logs | Streams in those groups | `logs` (default on) |
+| `xray:PutTraceSegments`, `xray:PutTelemetryRecords` | Send traces | `*` | `tracing` (default off) |
+| `xray:GetSamplingRules`, `xray:GetSamplingTargets` | Decide which requests to trace | `*` | `tracing` (default off) |
+| `cloudwatch:PutMetricData` | Publish metrics | `bedrock-agentcore` namespace | `metrics` (default off) |
+
+```yaml
+# agent.yaml (these are the defaults)
+observability:
+  logs: true      # CloudWatch Logs
+  tracing: false  # X-Ray
+  metrics: false  # CloudWatch metrics
+```
+
+`memory_config` and `models` add access to that memory and those models. Declare anything else in `agent.yaml`:
+
+```yaml
+permissions:
+  - actions: [s3:GetObject]
+    resources: ["arn:aws:s3:::my-docs/*"]
+  - actions: [secretsmanager:GetSecretValue]
+    resources: ["arn:aws:secretsmanager:${region}:${account_id}:secret:my_agent/*"]
+```
+
+The CLI puts no limit on `permissions`. What an agent can be granted depends on what the identity running the deploy is allowed to do in IAM.
+
 #### Secrets in `env_vars`
 
 > **Warning:** Every value in `env_vars` is written into the Terraform/OpenTofu configuration and therefore into the **Terraform state**, in plain text. This applies to all platforms (AWS, Azure and local).
@@ -319,9 +374,9 @@ The CLI does not yet have built-in support for referencing a secrets manager.
 
 Deploys an `aws_bedrockagentcore_agent_runtime` with:
 - ECR image repository (created on first push via template)
-- IAM execution role with ECR pull permissions
+- IAM execution role with [minimal default permissions](#runtime-permissions-aws), plus any you declare
 - Optional short-term and long-term memory
-- Optional LLM inference profiles
+- Optional application inference profiles for each entry in `models`, passed to the agent as `MODEL_<NAME>`
 
 Requirements:
 - AWS CLI authenticated
