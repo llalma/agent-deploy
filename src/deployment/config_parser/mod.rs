@@ -149,7 +149,7 @@ impl AgentProjectConfig {
             },
 
             PlatformConfig::Azure(_azure) => todo!("Azure not implmented"),
-            PlatformConfig::Local(_local) => todo!("Azure not implmented"),
+            PlatformConfig::Local(_local) => {}
         }
         Ok(())
     }
